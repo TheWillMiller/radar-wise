@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the card width for custom stacking without triggering resize loops in WebKit. Keep the Essentials clock and weather panels side by side on wide cards. Let users scroll to lower readings on short cards.
+- Wait for valid coordinates before loading Open-Meteo data. Ignore late replies after a newer refresh, location change or switch back to Home Assistant sensors.
 - #43 — Update readings without rebuilding the map, controls or unchanged forecast animations. Refresh stationary radar and warning data every five minutes. Keep the selected frame while paused and prevent duplicate map initialization.
 - #42 — Advance daily and twice-daily forecasts by the configured local calendar day. Keep date-only labels consistent across time zones.
 - #41 — Add optional per-sensor decimal places (0–6) in YAML and the visual editor. Existing tiles keep automatic rounding.

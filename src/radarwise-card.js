@@ -956,6 +956,7 @@ class RadarWiseCard extends HTMLElement {
     this._environmentLastLoad = 0;
     this._environmentTimer = null;
     this._environmentKey = "";
+    this._environmentRequest = 0;
     this._lastRenderKey = "";
     this._clockTimer = window.setInterval(() => this._updateClock(), 1000);
     this._forecastRefreshTimer = null;
@@ -972,7 +973,6 @@ class RadarWiseCard extends HTMLElement {
     this._radarResizeObserver = null;
     this._bomTileErrorCount = 0;
     this._bomFallbackStarted = false;
-    this._cardResizeObserver = null;
     this._timelineScrollRaf = null;
     this._timelineScrollRetryTimer = null;
     this._timelineScrollResizeObserver = null;
@@ -989,7 +989,6 @@ class RadarWiseCard extends HTMLElement {
     this._ensureEnvironmentRefreshTimer();
     this._refreshEnvironmentIfStale();
     this._resumeRadarIfNeeded();
-    this._setupCardResizeObserver();
     if (this._config.timeline_autoscroll && this.shadowRoot?.querySelector(".hourly-left")) {
       this._scheduleTimelineScrollStart();
     }
@@ -1004,8 +1003,6 @@ class RadarWiseCard extends HTMLElement {
     this._environmentTimer = null;
     this._teardownRadar();
     this._stopTimelineScroll();
-    this._cardResizeObserver?.disconnect?.();
-    this._cardResizeObserver = null;
   }
 
   setConfig(config) {
@@ -1099,6 +1096,7 @@ class RadarWiseCard extends HTMLElement {
   }
 
   _resetEnvironmentData() {
+    this._environmentRequest++;
     this._environmentData = null;
     this._environmentLastLoad = 0;
     this._environmentKey = "";
@@ -1108,22 +1106,28 @@ class RadarWiseCard extends HTMLElement {
 
   _refreshEnvironmentIfStale(force = false) {
     if (!this._environmentEnabled()) return;
-    const { lat, lon } = this._latLon();
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    // setConfig may run before Home Assistant supplies its coordinates.
+    const { lat, lon } = this._latLon(NaN);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      if (this._environmentKey) this._resetEnvironmentData();
+      return;
+    }
     const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
     const now = Date.now();
     if (!force && this._environmentKey === key && now - this._environmentLastLoad < ENVIRONMENT_REFRESH_MS) return;
+    if (key !== this._environmentKey) this._environmentData = null;
     this._environmentKey = key;
     this._environmentLastLoad = now;
-    this._loadOpenMeteoEnvironment(lat, lon, key);
+    return this._loadOpenMeteoEnvironment(lat, lon);
   }
 
-  async _loadOpenMeteoEnvironment(lat, lon, requestKey = "") {
+  async _loadOpenMeteoEnvironment(lat, lon) {
+    const request = ++this._environmentRequest;
     const [airQualityResult, uvResult] = await Promise.allSettled([
       this._fetchOpenMeteoAirQuality(lat, lon),
       this._fetchOpenMeteoUv(lat, lon)
     ]);
-    if (requestKey && this._environmentKey && requestKey !== this._environmentKey) return;
+    if (request !== this._environmentRequest || !this._environmentEnabled()) return;
     const next = { source: "open_meteo", loaded: Date.now() };
     const errors = [];
     if (airQualityResult.status === "fulfilled") Object.assign(next, this._normalizeOpenMeteoEnvironment(airQualityResult.value));
@@ -1964,7 +1968,6 @@ class RadarWiseCard extends HTMLElement {
     if (this._config.timeline_autoscroll && content.timeline) {
       this._scheduleTimelineScrollStart();
     }
-    this._setupCardResizeObserver();
   }
 
   _arrangeSections() {
@@ -2813,22 +2816,6 @@ class RadarWiseCard extends HTMLElement {
       this._scheduleTimelineScrollStart(120);
     });
     this._timelineScrollResizeObserver.observe(container);
-  }
-
-  _setupCardResizeObserver() {
-    this._cardResizeObserver?.disconnect?.();
-    this._cardResizeObserver = null;
-    const threshold = this._config.stack_below || 0;
-    const grid = this.shadowRoot?.querySelector(".card-grid");
-    if (!grid || !threshold || !window.ResizeObserver) return;
-    const outer = this.shadowRoot.querySelector(".card-outer");
-    if (!outer) return;
-    this._cardResizeObserver = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect?.width;
-      if (!width) return;
-      grid.classList.toggle("ww-force-stack", width < threshold);
-    });
-    this._cardResizeObserver.observe(outer);
   }
 
   _startTimelineScroll(attempt = 0) {
@@ -3889,10 +3876,10 @@ class RadarWiseCard extends HTMLElement {
     return this._dewPointInfo(attrs, units, forecastSources).display;
   }
 
-  _latLon() {
+  _latLon(fallback = 0) {
     return {
-      lat: this._numberOr(this._config.latitude, this._numberOr(this._hass?.config?.latitude, 0)),
-      lon: this._numberOr(this._config.longitude, this._numberOr(this._hass?.config?.longitude, 0))
+      lat: this._numberOr(this._config.latitude, this._numberOr(this._hass?.config?.latitude, fallback)),
+      lon: this._numberOr(this._config.longitude, this._numberOr(this._hass?.config?.longitude, fallback))
     };
   }
 
@@ -4104,7 +4091,7 @@ class RadarWiseCard extends HTMLElement {
       :host([theme-mode="dark"]){--ww-wave:#67e8f9;--ww-wave-dark:#22d3ee;--ww-gold:#fbbf24;--ww-text:#f3f4f6;--ww-muted:#aab5c4;--ww-panel:rgba(30,41,59,.84);--ww-line:rgba(148,163,184,.28)}
       ha-card{background:transparent!important;box-shadow:none!important;border-radius:22px!important;overflow:hidden;font-family:var(--radarwise-font-family,inherit)}
       *{box-sizing:border-box}
-      .card-outer{container-type:inline-size;background:rgba(232,246,250,0.74);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:22px;border:1px solid rgba(255,255,255,0.42);box-shadow:0 4px 28px rgba(0,0,0,0.10);position:relative;overflow:hidden}
+      .card-outer{container:ww-card / inline-size;background:rgba(232,246,250,0.74);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:22px;border:1px solid rgba(255,255,255,0.42);box-shadow:0 4px 28px rgba(0,0,0,0.10);position:relative;overflow:hidden}
       :host([theme-mode="auto"]) .card-outer{background:linear-gradient(135deg,color-mix(in srgb,var(--card-background-color,#fff) 88%,transparent),color-mix(in srgb,var(--primary-color,#2a7a94) 14%,var(--card-background-color,#fff)))}
       :host([theme-mode="dark"]) .card-outer{background:linear-gradient(135deg,#172033,#111827);border-color:rgba(148,163,184,.24);box-shadow:0 4px 28px rgba(0,0,0,.34)}
       :host([theme-mode="dark"]) .left,:host([theme-mode="dark"]) .center{border-color:rgba(148,163,184,.20)}
@@ -4120,8 +4107,8 @@ class RadarWiseCard extends HTMLElement {
       .card-grid.no-radar{grid-template-columns:var(--ww-grid-template,minmax(260px,34%) minmax(0,1fr))}
       .left{min-width:0;display:flex;flex-direction:column;padding:18px 22px 10px;background:linear-gradient(90deg,rgba(255,255,255,0.20),rgba(255,255,255,0.08));border-right:1px solid rgba(255,255,255,0.22);overflow:hidden;order:var(--ww-left-order,1)}
       .center{order:var(--ww-center-order,2)}.right{order:var(--ww-right-order,3)}
-      .clock-panel{flex-shrink:0}
-      .clock-context{display:grid;grid-template-columns:minmax(0,1fr) minmax(116px,.82fr);align-items:start;gap:10px;margin-bottom:12px}
+      .clock-panel{flex-shrink:0;container:ww-clock / inline-size}
+      .clock-context{display:grid;grid-template-columns:minmax(min-content,1fr) minmax(116px,.82fr);align-items:start;gap:10px;margin-bottom:12px}
       .clock-context.no-env{display:block;margin-bottom:0}
       .clock-main{min-width:0}
       .clock-row{display:flex;align-items:baseline;gap:8px;line-height:1}
@@ -4155,8 +4142,8 @@ class RadarWiseCard extends HTMLElement {
       .hour-bar-wrap{height:8px;border-radius:999px;background:rgba(18,59,83,0.10);position:relative;overflow:hidden}
       .hour-bar-fill{position:absolute;top:0;left:0;height:100%;border-radius:999px;background:linear-gradient(90deg,#58b7c7,var(--ww-wave))}
       .hour-precip{font-size:calc(12px * var(--ww-font-scale,1));font-weight:900;color:var(--ww-muted);white-space:nowrap;text-align:right;min-width:0}
-      .center{min-width:0;display:flex;flex-direction:column;padding:18px 24px;border-right:1px solid rgba(255,255,255,0.22);overflow:hidden;container-type:inline-size;container-name:ww-center}
-      .current-row{display:flex;align-items:center;gap:18px;margin-bottom:12px;min-width:0;min-height:86px;overflow:visible}
+      .center{min-width:0;display:flex;flex-direction:column;padding:18px 24px;border-right:1px solid rgba(255,255,255,0.22);min-height:0;overflow:auto;container-type:inline-size;container-name:ww-center}
+      .current-row{display:flex;flex-shrink:0;align-items:center;gap:18px;margin-bottom:12px;min-width:0;min-height:86px;overflow:visible}
       .current-icon{width:72px;height:72px;flex-shrink:0;display:grid;place-items:center}
       .current-icon>svg{width:min(62px,100%);height:auto}
       .cond-block{flex:1;min-width:0}
@@ -4175,7 +4162,7 @@ class RadarWiseCard extends HTMLElement {
       .temp-now{font-size:calc(66px * var(--ww-font-scale,1));font-weight:800;color:var(--ww-text);line-height:1.08;letter-spacing:0}
       .temp-feels{font-size:calc(13px * var(--ww-font-scale,1));color:var(--ww-muted);font-weight:850;margin-top:3px;text-transform:uppercase;letter-spacing:.035em}
       .temp-hilo{font-size:calc(20px * var(--ww-font-scale,1));color:var(--ww-muted);font-weight:800;margin-top:6px}
-      .daily-strip{display:grid;grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(0,1fr));gap:12px;min-height:188px;max-height:232px;margin-bottom:12px;flex:1}
+      .daily-strip{display:grid;grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(0,1fr));gap:12px;min-height:188px;max-height:232px;margin-bottom:12px;flex:1 0 auto;overflow:auto}
       .fc-slot{display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:10px 8px;background:var(--ww-panel);border-radius:14px;border:1px solid var(--ww-line);min-width:0}
       .fc-day{font-size:calc(22px * var(--ww-font-scale,1));font-weight:850;color:var(--ww-text);text-transform:uppercase;line-height:1.05;text-align:center}
       .fc-period{font-size:calc(14px * var(--ww-font-scale,1));font-weight:900;color:var(--ww-muted);text-transform:uppercase;letter-spacing:.045em;margin-top:2px;min-height:16px;line-height:1.05;text-align:center}
@@ -4192,6 +4179,7 @@ class RadarWiseCard extends HTMLElement {
       .stat-ico svg{width:27px;height:27px}
       .stat-ico ha-icon{width:27px;height:27px;color:var(--ww-wave)}
       .custom-sensor-stat{min-height:60px}
+      .stat .stat-lbl,.custom-sensor-stat .stat-val{white-space:normal;overflow-wrap:anywhere}
       .stat-lbl{font-size:calc(12px * var(--ww-font-scale,1));color:var(--ww-muted);font-weight:900;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
       .stat-val{font-size:calc(19px * var(--ww-font-scale,1));font-weight:900;color:var(--ww-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal;word-break:normal;line-height:1.08}
       .ww-icon{overflow:visible;transform-box:fill-box}
@@ -4301,7 +4289,7 @@ class RadarWiseCard extends HTMLElement {
       .debug-row{display:grid;grid-template-columns:minmax(130px,220px) minmax(0,1fr);gap:12px;padding:7px 12px;border-bottom:1px solid rgba(10,30,46,.07);align-items:start}
       .debug-row span{font-weight:800;color:var(--ww-muted)}
       .debug-row code{color:var(--ww-text);white-space:pre-wrap;word-break:break-word;text-align:left;font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:calc(11px * var(--ww-font-scale,1));line-height:1.35}
-      .card-grid.no-forecast .daily-strip{display:none}.card-grid.no-forecast .center{justify-content:center}
+      .card-grid.no-forecast .daily-strip{display:none}.card-grid.no-forecast .center{justify-content:safe center}
       .card-grid.panels-1{grid-template-columns:var(--ww-grid-template,1fr)}
       .card-grid.panels-2{grid-template-columns:var(--ww-grid-template,minmax(0,1fr) minmax(0,1fr))}
       .card-grid.panels-1 .left,.card-grid.panels-1 .center,.card-grid.panels-1 .right{border-right:0;border-radius:22px}
@@ -4318,14 +4306,14 @@ class RadarWiseCard extends HTMLElement {
       .card-grid.content-essentials .center{border-right:0}
       .card-grid.content-essentials .current-row{margin-bottom:10px}
       @container(max-width:1500px){.card-grid{height:var(--radarwise-card-height,clamp(440px,25cqw,520px))}.left{padding:14px 18px 10px}.center{padding:16px 20px}.clock-time{font-size:calc(70px * var(--ww-font-scale,1))}.clock-date{font-size:calc(18px * var(--ww-font-scale,1));margin-bottom:11px}.forecast-summary{margin-bottom:11px}.forecast-summary-text{font-size:calc(12px * var(--ww-font-scale,1))}.section-title,.current-label{font-size:calc(15px * var(--ww-font-scale,1))}.temp-now{font-size:calc(58px * var(--ww-font-scale,1))}.temp-hilo{font-size:calc(18px * var(--ww-font-scale,1))}.cond-name{font-size:calc(32px * var(--ww-font-scale,1))}.updated-note{font-size:calc(13px * var(--ww-font-scale,1))}.daily-strip{min-height:172px;max-height:212px}.fc-day{font-size:calc(20px * var(--ww-font-scale,1))}.fc-period{font-size:calc(13px * var(--ww-font-scale,1))}.fc-icon{width:58px;height:58px}.fc-icon svg{width:54px;height:54px}.fc-temp{font-size:calc(43px * var(--ww-font-scale,1))}.hour-row{grid-template-columns:50px 24px 42px minmax(52px,1fr) minmax(38px,max-content);gap:7px;min-height:32px}.hour-time-left{font-size:calc(14px * var(--ww-font-scale,1))}.hour-temp-left{font-size:calc(15px * var(--ww-font-scale,1))}.hour-precip{font-size:calc(11px * var(--ww-font-scale,1))}.stat{padding:9px 11px;gap:9px;min-height:62px}.stat-lbl{font-size:calc(11px * var(--ww-font-scale,1))}.stat-val{font-size:calc(17px * var(--ww-font-scale,1))}}
-      @container ww-center (max-width:680px){.current-row{gap:14px;min-height:74px}.current-icon{width:58px;height:58px}.cond-name{font-size:calc(clamp(24px,8cqw,32px) * var(--ww-font-scale,1))}.updated-note{font-size:calc(12px * var(--ww-font-scale,1));margin-top:5px}.temp-now{font-size:calc(clamp(42px,12cqw,58px) * var(--ww-font-scale,1))}.temp-hilo{font-size:calc(16px * var(--ww-font-scale,1));margin-top:5px}.daily-strip{grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(92px,1fr));gap:8px;min-height:158px;max-height:196px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;flex:none}.daily-strip::-webkit-scrollbar{display:none}.fc-slot{padding:8px 6px}.fc-day{font-size:calc(18px * var(--ww-font-scale,1))}.fc-period{font-size:calc(11px * var(--ww-font-scale,1));min-height:12px}.fc-icon{width:48px;height:48px;margin:2px 0}.fc-icon svg{width:44px;height:44px}.fc-temp{font-size:calc(34px * var(--ww-font-scale,1))}.fc-range,.fc-precip{font-size:calc(10px * var(--ww-font-scale,1));min-height:11px}.details-grid,.stats-row,.custom-sensors-row{grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px}.custom-sensors-row{margin-top:8px}.stat{min-height:52px;padding:8px 9px;gap:8px}.stat-ico,.stat-ico svg,.stat-ico ha-icon{width:22px;height:22px}.stat-ico{flex-basis:22px}.stat-lbl{font-size:calc(10px * var(--ww-font-scale,1));margin-bottom:2px}.stat-val{font-size:calc(clamp(13px,4.8cqw,16px) * var(--ww-font-scale,1))}}
+      @container ww-center (max-width:680px){.current-row{gap:14px;min-height:74px}.current-icon{width:58px;height:58px}.cond-name{font-size:calc(clamp(24px,8cqw,32px) * var(--ww-font-scale,1))}.updated-note{font-size:calc(12px * var(--ww-font-scale,1));margin-top:5px}.temp-now{font-size:calc(clamp(42px,12cqw,58px) * var(--ww-font-scale,1))}.temp-hilo{font-size:calc(16px * var(--ww-font-scale,1));margin-top:5px}.daily-strip{grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(92px,1fr));gap:8px;min-height:158px;max-height:196px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;flex:none}.daily-strip::-webkit-scrollbar{display:none}.fc-slot{padding:8px 6px}.fc-day{font-size:calc(18px * var(--ww-font-scale,1))}.fc-period{font-size:calc(11px * var(--ww-font-scale,1));min-height:12px}.fc-icon{width:48px;height:48px;margin:2px 0}.fc-icon svg{width:44px;height:44px}.fc-temp{font-size:calc(34px * var(--ww-font-scale,1))}.fc-range,.fc-precip{font-size:calc(10px * var(--ww-font-scale,1));min-height:11px}.details-grid,.stats-row,.custom-sensors-row{grid-template-columns:repeat(auto-fit,minmax(123px,1fr));gap:8px}.custom-sensors-row{margin-top:8px}.stat{min-height:52px;padding:8px 9px;gap:8px}.stat-ico,.stat-ico svg,.stat-ico ha-icon{width:22px;height:22px}.stat-ico{flex-basis:22px}.stat-lbl{font-size:calc(10px * var(--ww-font-scale,1));margin-bottom:2px}.stat-val{font-size:calc(clamp(13px,4.8cqw,16px) * var(--ww-font-scale,1))}}
       @container ww-center (max-width:480px){.daily-strip{grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(86px,1fr));min-height:148px}.details-grid,.stats-row,.custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr))}.stat-val{font-size:calc(14px * var(--ww-font-scale,1))}.current-row{align-items:flex-start;flex-wrap:wrap}.temp-block{text-align:left}}
-      @container(max-width:980px){.card-grid:not(.layout-wide_panel){height:var(--radarwise-card-height,clamp(560px,58cqw,680px))}.card-grid:not(.layout-wide_panel) .center{border-right:0}.card-grid:not(.layout-wide_panel) .right{grid-column:1 / -1;height:240px;border-top:1px solid rgba(255,255,255,0.28);border-radius:0 0 22px 22px}.card-grid:not(.layout-wide_panel) #rmap{height:240px}.card-grid:not(.layout-wide_panel) .daily-strip{min-height:150px;max-height:none}}
+      @container ww-card (max-width:980px){.card-grid:not(.layout-wide_panel){height:var(--radarwise-card-height,clamp(560px,58cqw,680px))}.card-grid:not(.layout-wide_panel) .center{border-right:0}.card-grid:not(.layout-wide_panel) .right{grid-column:1 / -1;height:240px;border-top:1px solid rgba(255,255,255,0.28);border-radius:0 0 22px 22px}.card-grid:not(.layout-wide_panel) #rmap{height:240px}.card-grid:not(.layout-wide_panel) .daily-strip{min-height:150px;max-height:none}}
       .card-grid.layout-wide_panel{height:var(--radarwise-card-height,clamp(390px,22cqw,500px))}
       :host([theme-mode="dark"]) .card-grid.layout-stacked .clock-panel,:host([theme-mode="dark"]) .card-grid.layout-compact .clock-panel{background:linear-gradient(90deg,rgba(51,65,85,.32),rgba(30,41,59,.18))}
-      @container(max-width:720px){.card-grid:not(.layout-wide_panel),.card-grid.no-radar:not(.layout-wide_panel){display:flex;flex-direction:column;height:auto;max-height:none}.card-grid:not(.layout-wide_panel) .left{display:contents}.card-grid:not(.layout-wide_panel) .clock-panel{order:1;padding:18px 20px 0}.card-grid:not(.layout-wide_panel) .center{order:var(--ww-ord-weather,20);border-right:0;overflow:visible}.card-grid:not(.layout-wide_panel) .left>.section-title{order:var(--ww-ord-clock-title,12);padding:0 20px}.card-grid:not(.layout-wide_panel) .hourly-left{order:var(--ww-ord-clock-hourly,13);flex:none;overflow:visible;padding:0 20px 16px}.card-grid:not(.layout-wide_panel) .right{order:var(--ww-ord-radar,30)}.clock-time{font-size:calc(48px * var(--ww-font-scale,1))}.current-row{align-items:flex-start;gap:12px;flex-wrap:wrap}.temp-block{text-align:left}.card-grid:not(.layout-wide_panel) .daily-strip{grid-template-columns:repeat(3,minmax(0,1fr));max-height:none}.details-grid,.stats-row,.custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr))}.right,#rmap{height:300px;min-height:300px}.card-grid.layout-wide_panel{display:grid;grid-template-columns:var(--ww-grid-template,minmax(120px,24%) minmax(230px,1fr) minmax(150px,28%));height:360px;max-height:360px}.card-grid.layout-wide_panel .left{display:flex;padding:12px 10px}.card-grid.layout-wide_panel .center{padding:12px 10px}.card-grid.layout-wide_panel .clock-time{font-size:calc(38px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .clock-date{font-size:calc(12px * var(--ww-font-scale,1));margin:5px 0 7px}.card-grid.layout-wide_panel .forecast-summary{min-height:26px;margin-bottom:8px}.card-grid.layout-wide_panel .forecast-summary-text{font-size:calc(11px * var(--ww-font-scale,1));padding:6px 14px}.card-grid.layout-wide_panel .current-icon{width:44px;height:44px}.card-grid.layout-wide_panel .cond-name{font-size:calc(21px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .temp-now{font-size:calc(38px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .daily-strip{grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(70px,1fr));gap:6px;overflow:hidden}.card-grid.layout-wide_panel .fc-temp{font-size:calc(28px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .details-grid,.card-grid.layout-wide_panel .stats-row,.card-grid.layout-wide_panel .custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.card-grid.layout-wide_panel .custom-sensors-row{margin-top:6px}.card-grid.layout-wide_panel .right,.card-grid.layout-wide_panel #rmap{height:100%;min-height:0}}
-      @container(max-width:720px){.card-grid.layout-wide_panel .clock-context{grid-template-columns:1fr;gap:6px;margin-bottom:8px}.card-grid.layout-wide_panel .environment-strip{grid-template-columns:1fr;gap:5px}.card-grid.layout-wide_panel .env-tile{grid-template-columns:20px minmax(0,1fr);min-height:40px;padding:5px 7px}.card-grid.layout-wide_panel .env-ico,.card-grid.layout-wide_panel .env-ico svg{width:20px;height:20px}.card-grid.layout-wide_panel .env-lbl,.card-grid.layout-wide_panel .env-note{font-size:calc(9px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .env-val{font-size:calc(13px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .env-note{display:none}}
-      @container(max-width:720px){.card-grid.layout-wide_panel{height:var(--radarwise-card-height,360px);max-height:var(--radarwise-card-max-height,360px)}.card-grid.layout-wide_panel .leaflet-control-attribution{max-width:min(58%,260px);max-height:30px;font-size:9px!important}}
+      @container ww-card (max-width:720px){.card-grid:not(.layout-wide_panel),.card-grid.no-radar:not(.layout-wide_panel){display:flex;flex-direction:column;height:auto;max-height:none}.card-grid:not(.layout-wide_panel) .left{display:contents}.card-grid:not(.layout-wide_panel) .clock-panel{order:1;padding:18px 20px 0}.card-grid:not(.layout-wide_panel) .center{order:var(--ww-ord-weather,20);border-right:0;overflow:visible}.card-grid:not(.layout-wide_panel) .left>.section-title{order:var(--ww-ord-clock-title,12);padding:0 20px}.card-grid:not(.layout-wide_panel) .hourly-left{order:var(--ww-ord-clock-hourly,13);flex:none;overflow:visible;padding:0 20px 16px}.card-grid:not(.layout-wide_panel) .right{order:var(--ww-ord-radar,30)}.clock-time{font-size:calc(48px * var(--ww-font-scale,1))}.current-row{align-items:flex-start;gap:12px;flex-wrap:wrap}.temp-block{text-align:left}.card-grid:not(.layout-wide_panel) .daily-strip{grid-template-columns:repeat(3,minmax(0,1fr));max-height:none}.details-grid,.stats-row,.custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr))}.right,#rmap{height:300px;min-height:300px}.card-grid.layout-wide_panel{display:grid;grid-template-columns:var(--ww-grid-template,minmax(120px,24%) minmax(230px,1fr) minmax(150px,28%));height:360px;max-height:360px}.card-grid.layout-wide_panel .left{display:flex;padding:12px 10px}.card-grid.layout-wide_panel .center{padding:12px 10px}.card-grid.layout-wide_panel .clock-time{font-size:calc(38px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .clock-date{font-size:calc(12px * var(--ww-font-scale,1));margin:5px 0 7px}.card-grid.layout-wide_panel .forecast-summary{min-height:26px;margin-bottom:8px}.card-grid.layout-wide_panel .forecast-summary-text{font-size:calc(11px * var(--ww-font-scale,1));padding:6px 14px}.card-grid.layout-wide_panel .current-icon{width:44px;height:44px}.card-grid.layout-wide_panel .cond-name{font-size:calc(21px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .temp-now{font-size:calc(38px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .daily-strip{grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(70px,1fr));gap:6px;overflow:auto}.card-grid.layout-wide_panel .fc-temp{font-size:calc(28px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .details-grid,.card-grid.layout-wide_panel .stats-row,.card-grid.layout-wide_panel .custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.card-grid.layout-wide_panel .custom-sensors-row{margin-top:6px}.card-grid.layout-wide_panel .right,.card-grid.layout-wide_panel #rmap{height:100%;min-height:0}}
+      @container ww-card (max-width:720px){.card-grid.layout-wide_panel .clock-context{grid-template-columns:1fr;gap:6px;margin-bottom:8px}.card-grid.layout-wide_panel .environment-strip{grid-template-columns:1fr;gap:5px}.card-grid.layout-wide_panel .env-tile{grid-template-columns:20px minmax(0,1fr);min-height:40px;padding:5px 7px}.card-grid.layout-wide_panel .env-ico,.card-grid.layout-wide_panel .env-ico svg{width:20px;height:20px}.card-grid.layout-wide_panel .env-lbl,.card-grid.layout-wide_panel .env-note{font-size:calc(9px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .env-val{font-size:calc(13px * var(--ww-font-scale,1))}.card-grid.layout-wide_panel .env-note{display:none}}
+      @container ww-card (max-width:720px){.card-grid.layout-wide_panel{height:var(--radarwise-card-height,360px);max-height:var(--radarwise-card-max-height,360px)}.card-grid.layout-wide_panel .leaflet-control-attribution{max-width:min(58%,260px);max-height:30px;font-size:9px!important}}
       @media(max-width:760px){.card-grid:not(.layout-wide_panel),.card-grid.no-radar:not(.layout-wide_panel){display:flex;flex-direction:column;height:auto;max-height:none}.card-grid:not(.layout-wide_panel) .left{display:contents}.card-grid:not(.layout-wide_panel) .clock-panel{order:1;padding:18px 20px 0}.card-grid:not(.layout-wide_panel) .center{order:var(--ww-ord-weather,20);border-right:0;overflow:visible}.card-grid:not(.layout-wide_panel) .left>.section-title{order:var(--ww-ord-clock-title,12);padding:0 20px}.card-grid:not(.layout-wide_panel) .hourly-left{order:var(--ww-ord-clock-hourly,13);flex:none;overflow:visible;padding:0 20px 16px}.card-grid:not(.layout-wide_panel) .right{order:var(--ww-ord-radar,30)}.clock-time{font-size:calc(48px * var(--ww-font-scale,1))}.current-row{align-items:flex-start;gap:12px;flex-wrap:wrap}.temp-block{text-align:left}.card-grid:not(.layout-wide_panel) .daily-strip{grid-template-columns:repeat(3,minmax(0,1fr));max-height:none}.details-grid,.stats-row,.custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr))}.right,#rmap{height:300px;min-height:300px}}
       @media(prefers-reduced-motion:reduce){:host([animations]) .ww-sun-rays,:host([animations]) .ww-sun-core,:host([animations]) .ww-cloud,:host([animations]) .ww-rain,:host([animations]) .ww-snow,:host([animations]) .ww-bolt,:host([animations]) .ww-moon,:host([animations]) .ww-moon-glow,:host([animations]) .ww-fog,:host([animations]) .ww-wind,:host([animations]) .hour-row,:host([animations]) .fc-slot,:host([animations]) .forecast-summary-text{animation:none!important}:host([animations]) .hour-bar-fill{transition:none!important}}
       .card-grid.content-radar{height:var(--radarwise-card-height,clamp(310px,20cqw,460px));max-height:var(--radarwise-card-max-height,480px)}
@@ -4343,18 +4331,33 @@ class RadarWiseCard extends HTMLElement {
 
       .card-grid.layout-radar_bottom{display:grid;grid-template-columns:minmax(310px,28%) minmax(0,1fr);grid-template-rows:clamp(420px,28cqw,540px) 340px;height:auto;max-height:none}
       .card-grid.layout-radar_bottom .left{grid-column:1;grid-row:1;overflow:hidden}
-      .card-grid.layout-radar_bottom .center{grid-column:2;grid-row:1;border-right:0;overflow:hidden}
+      .card-grid.layout-radar_bottom .center{grid-column:2;grid-row:1;border-right:0;overflow:auto}
       .card-grid.layout-radar_bottom .right{grid-column:1/-1;grid-row:2;height:340px;min-height:340px;border-top:1px solid rgba(255,255,255,0.28);border-radius:0 0 22px 22px;position:relative;z-index:0}
       .card-grid.layout-radar_bottom #rmap{height:340px;min-height:340px}
-      .card-grid.ww-force-stack:not(.layout-wide_panel),.card-grid.ww-force-stack.no-radar:not(.layout-wide_panel){display:flex;flex-direction:column;height:auto;max-height:none}.card-grid.ww-force-stack:not(.layout-wide_panel) .left{display:contents}.card-grid.ww-force-stack:not(.layout-wide_panel) .clock-panel{order:1;padding:18px 20px 0}.card-grid.ww-force-stack:not(.layout-wide_panel) .center{order:var(--ww-ord-weather,20);border-right:0;overflow:visible}.card-grid.ww-force-stack:not(.layout-wide_panel) .left>.section-title{order:var(--ww-ord-clock-title,12);padding:0 20px}.card-grid.ww-force-stack:not(.layout-wide_panel) .hourly-left{order:var(--ww-ord-clock-hourly,13);flex:none;overflow:visible;padding:0 20px 16px}.card-grid.ww-force-stack:not(.layout-wide_panel) .right{order:var(--ww-ord-radar,30);height:300px;min-height:300px;border-top:1px solid rgba(255,255,255,0.28);border-radius:0 0 22px 22px}.card-grid.ww-force-stack:not(.layout-wide_panel) #rmap{height:300px;min-height:300px}.card-grid.ww-force-stack:not(.layout-wide_panel) .daily-strip{grid-template-columns:repeat(3,minmax(0,1fr));max-height:none}.card-grid.ww-force-stack:not(.layout-wide_panel) .details-grid,.card-grid.ww-force-stack:not(.layout-wide_panel) .stats-row,.card-grid.ww-force-stack:not(.layout-wide_panel) .custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr))}
-      @container(max-width:720px){.card-grid.layout-radar_bottom{grid-template-columns:1fr;grid-template-rows:auto auto 300px}.card-grid.layout-radar_bottom .left{grid-column:1;grid-row:1}.card-grid.layout-radar_bottom .center{grid-column:1;grid-row:2;border-right:0}.card-grid.layout-radar_bottom .right{grid-column:1;grid-row:3;height:300px;min-height:300px}.card-grid.layout-radar_bottom #rmap{height:300px;min-height:300px}}
-      .card-grid.content-radar,.card-grid.content-forecast,.card-grid.content-timeline,.card-grid.content-essentials{display:grid;grid-template-columns:1fr;grid-template-rows:1fr}
-      .card-grid.content-radar .right,.card-grid.content-forecast .center,.card-grid.content-timeline .left,.card-grid.content-essentials .center{grid-column:1;grid-row:1;border-right:0;border-radius:22px}
+      /* Scope dashboard breakpoints to the whole card, not its weather column.
+         CSS handles both width directions without resizing inside an observer. */
+      @container ww-card (width < ${this._config.stack_below}px){
+        .card-grid:not(.section-stack):not(.layout-wide_panel),.card-grid:not(.section-stack).no-radar:not(.layout-wide_panel){display:flex;flex-direction:column;height:auto;max-height:none}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .left{display:contents}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .clock-panel{order:1;padding:18px 20px 0}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .center{order:var(--ww-ord-weather,20);border-right:0;overflow:visible}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .left>.section-title{order:var(--ww-ord-clock-title,12);padding:0 20px}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .hourly-left{order:var(--ww-ord-clock-hourly,13);flex:none;overflow:visible;padding:0 20px 16px}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .right{order:var(--ww-ord-radar,30);height:300px;min-height:300px;border-top:1px solid rgba(255,255,255,0.28);border-radius:0 0 22px 22px}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) #rmap{height:300px;min-height:300px}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .daily-strip{grid-template-columns:repeat(3,minmax(0,1fr));max-height:none}
+        .card-grid:not(.section-stack):not(.layout-wide_panel) .details-grid,.card-grid:not(.section-stack):not(.layout-wide_panel) .stats-row,.card-grid:not(.section-stack):not(.layout-wide_panel) .custom-sensors-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+      }
+      @container ww-card (max-width:720px){.card-grid.layout-radar_bottom{grid-template-columns:1fr;grid-template-rows:auto auto 300px}.card-grid.layout-radar_bottom .left{grid-column:1;grid-row:1}.card-grid.layout-radar_bottom .center{grid-column:1;grid-row:2;border-right:0}.card-grid.layout-radar_bottom .right{grid-column:1;grid-row:3;height:300px;min-height:300px}.card-grid.layout-radar_bottom #rmap{height:300px;min-height:300px}}
+      .card-grid.content-radar,.card-grid.content-forecast,.card-grid.content-timeline{display:grid;grid-template-columns:1fr;grid-template-rows:1fr}
+      .card-grid.content-radar .right,.card-grid.content-forecast .center,.card-grid.content-timeline .left{grid-column:1;grid-row:1;border-right:0;border-radius:22px}
       .card-grid.content-timeline .left{display:flex;flex-direction:column;padding:18px 22px 14px;overflow:hidden;background:linear-gradient(90deg,rgba(255,255,255,0.20),rgba(255,255,255,0.08))}
       .card-grid.content-radar .right,.card-grid.content-radar #rmap{height:100%;min-height:0}
-      @container(max-width:600px){.clock-context{grid-template-columns:1fr}.environment-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.clock-time{font-size:calc(58px * var(--ww-font-scale,1))}.clock-ampm{font-size:calc(17px * var(--ww-font-scale,1))}.temp-now{font-size:calc(46px * var(--ww-font-scale,1))}.temp-hilo{font-size:calc(17px * var(--ww-font-scale,1));margin-top:5px}.cond-name{font-size:calc(26px * var(--ww-font-scale,1))}.current-icon{width:54px;height:54px}.current-row{gap:10px;flex-wrap:wrap}.temp-block{min-width:unset}.center{padding:14px 18px}.updated-note{font-size:calc(12px * var(--ww-font-scale,1));margin-top:4px}}
+      @container ww-clock (max-width:355px){.clock-context{grid-template-columns:1fr}.environment-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @container ww-card (max-width:600px){.clock-context{grid-template-columns:1fr}.environment-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+      @container(max-width:600px){.clock-time{font-size:calc(58px * var(--ww-font-scale,1))}.clock-ampm{font-size:calc(17px * var(--ww-font-scale,1))}.temp-now{font-size:calc(46px * var(--ww-font-scale,1))}.temp-hilo{font-size:calc(17px * var(--ww-font-scale,1));margin-top:5px}.cond-name{font-size:calc(26px * var(--ww-font-scale,1))}.current-icon{width:54px;height:54px}.current-row{gap:10px;flex-wrap:wrap}.temp-block{min-width:unset}.center{padding:14px 18px}.updated-note{font-size:calc(12px * var(--ww-font-scale,1));margin-top:4px}}
       @container(max-width:420px){.clock-time{font-size:calc(48px * var(--ww-font-scale,1))}.temp-now{font-size:calc(38px * var(--ww-font-scale,1))}.cond-name{font-size:calc(22px * var(--ww-font-scale,1))}.current-icon{width:46px;height:46px}}
-      .card-grid .center .daily-strip.daily-paired{display:flex;align-items:stretch;overflow:auto;min-height:0;max-height:none;flex:1 1 auto}
+      .card-grid .center .daily-strip.daily-paired{display:flex;align-items:stretch;overflow:auto;min-height:150px;max-height:none;flex:1 1 auto}
       .daily-paired .fc-day-column{display:grid;grid-template-rows:minmax(150px,1fr) minmax(150px,1fr);gap:8px;flex:1 0 100px;min-width:0}
       .daily-paired .fc-slot{min-height:150px;gap:4px}
       ha-card>.card-outer>.card-grid.section-stack,ha-card>.card-outer>.card-grid.section-stack.no-radar{display:block;height:auto;max-height:none}

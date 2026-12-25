@@ -94,6 +94,39 @@ assert(stale._forecasts.daily[0].temperature === 80, "changed source invalidates
 stale.setConfig({ entity: "weather.home", daily_entity: "weather.new", forecast_mode: "daily" });
 assert(stale._forecasts.daily.length === 0 && pending.length > 3, "setConfig clears old data and starts new requests immediately");
 
+// Environmental data follows the current location and opt-in, even if fetches
+// finish out of order. Both services are stubbed before the first refresh.
+{
+  const env = card({ environment_source: "open_meteo" });
+  const requests = [];
+  env._fetchOpenMeteoAirQuality = (lat, lon) => new Promise((resolve) => {
+    requests.push({ lat, lon, finish: (aqi) => resolve({ current: { us_aqi: aqi } }) });
+  });
+  env._fetchOpenMeteoUv = async () => ({ current: { uv_index: 5 } });
+  env._refreshEnvironmentIfStale();
+  env._hass = { config: { latitude: 0 } };
+  env._refreshEnvironmentIfStale();
+  assert(!requests.length, "wait for both coordinates instead of requesting a placeholder location");
+  env._hass.config.longitude = 0;
+  const earlier = env._refreshEnvironmentIfStale();
+  env._refreshEnvironmentIfStale();
+  assert(requests.length === 1 && requests[0].lat === 0 && requests[0].lon === 0, "explicit zero coordinates work and repeated updates share a refresh");
+  const latest = env._refreshEnvironmentIfStale(true);
+  requests[1].finish(33);
+  await latest;
+  requests[0].finish(98);
+  await earlier;
+  assert(env._environmentData?.aqi?.value === 33, "a late same-location reply cannot replace newer air quality");
+
+  env._hass.config.latitude = 44;
+  const moved = env._refreshEnvironmentIfStale();
+  assert(!env._environmentData, "clear the previous location while a new one loads");
+  env.setConfig({ entity: "weather.home", environment_source: "sensors" });
+  requests[2].finish(88);
+  await moved;
+  assert(!env._environmentData && !Number.isFinite(env._currentUv()), "switching back to sensors invalidates pending API data");
+}
+
 // #35: defaults, numeric bounds, and editor serialization.
 for (const [value, expected] of [[undefined, 1], ["0.8", 0.8], [0.2, 0.7], [2, 1.5], [Infinity, 1], ["invalid", 1], ["", 1]]) {
   assert(card({ font_scale: value })._config.font_scale === expected, `font scale normalization: ${value}`);

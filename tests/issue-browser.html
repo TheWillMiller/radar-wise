@@ -162,6 +162,52 @@ try {
     assert(ordered.shadowRoot.querySelectorAll('.daily-paired .fc-day-column').length === 3, 'paired forecasts retained');
   }
   ordered.parentElement.style.width = '360px';
+  // A narrow weather column inside a wide card must not trigger mobile layout.
+  // Resize the dashboard cell independently of the browser viewport.
+  const responsive = await makeCard('responsive', {
+    layout: 'auto', stack_below: 950, column_widths: [35, 53, 12],
+    daily_entity: 'weather.daily', show_sunrise: true, show_sunset: true,
+    custom_sensors: [{ entity: 'sensor.ozone', name: 'Ozone', decimals: 3 }],
+    show_environment: true, air_quality_entity: 'sensor.air_quality'
+  }, 1180);
+  responsive.hass = { ...hass, locale: { language: 'en', time_format: '12' }, states: { ...hass.states,
+    'weather.home': { ...hass.states['weather.home'], attributes: { ...hass.states['weather.home'].attributes, apparent_temperature: 72 } },
+    'sensor.air_quality': { state: '43', attributes: { unit_of_measurement: 'US AQI' } },
+    'sensor.ozone': { state: '0.017', attributes: { unit_of_measurement: 'ppm' } }
+  }};
+  const field = selector => responsive.shadowRoot.querySelector(selector);
+  const rect = selector => field(selector).getBoundingClientRect();
+  const checkScroll = () => {
+    const center = field('.center');
+    center.scrollTop = center.scrollHeight;
+    assert(rect('.custom-sensor-stat').bottom <= rect('.card-outer').bottom + 1, 'last detail reachable');
+    center.scrollTop = 0;
+  };
+  for (const width of [1180, 905, 965, 910, 1180]) {
+    responsive.parentElement.style.width = width + 'px';
+    await frame();
+    const stacked = width < 950;
+    assert(getComputedStyle(field('.card-grid')).display === (stacked ? 'flex' : 'grid'), 'custom breakpoint at ' + width);
+    const clock = rect('.clock-ampm'), environment = rect('.environment-strip');
+    assert(clock.right <= environment.left || clock.bottom <= environment.top, 'clock and air quality do not overlap');
+    assert(rect('.temp-block').bottom <= rect('.daily-strip').top, 'current temperature clears the forecast');
+    if (!stacked) {
+      const slots = [...responsive.shadowRoot.querySelectorAll('.fc-slot')];
+      assert(slots.length === 5 && slots.every(slot => slot.offsetTop === slots[0].offsetTop), 'desktop daily strip stays on one row');
+      assert(getComputedStyle(field('.center')).overflowY === 'auto', 'weather panel can scroll');
+      checkScroll();
+    }
+  }
+  responsive.setConfig({ ...responsive._config, content_mode: 'essentials' });
+  await frame();
+  assert(rect('.clock-panel').right <= rect('.center').left + 1, 'essentials preserves clock and weather columns');
+  assert(rect('.cond-name').top >= rect('.card-outer').top, 'essentials keeps current conditions visible');
+  checkScroll();
+  responsive.setConfig({ ...responsive._config, layout: 'wide_panel', content_mode: 'full', card_height: 290 });
+  await frame();
+  assert(field('.center').scrollHeight > field('.center').clientHeight, 'fixed-height fixture needs scrolling');
+  checkScroll();
+  responsive.parentElement.remove();
   // #42. Keep the provider response unchanged while advancing the display day.
   const rollover = await makeCard('midnight', { daily_entity: 'weather.daily', time_zone: 'America/New_York' });
   rollover._forecasts.daily = [

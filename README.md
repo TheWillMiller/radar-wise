@@ -443,7 +443,7 @@ Radar location and map controls:
 | `section_order` | No | Disabled | Development build. A complete list of all seven sections enables the vertical stack described above. |
 | `panel_order` | No | `["clock", "weather", "radar"]` | Order of the three major panels. Values must include `clock`, `weather`, and `radar`. |
 | `column_widths` | No | `[25, 50, 25]` | Percentage widths for the ordered panels. Total should equal 100. |
-| `stack_below` | No | `0` | Pixel width threshold for forcing vertical layout. Use `0` or leave unset to disable. |
+| `stack_below` | No | `0` | Stack panels when the card is narrower than this many pixels. Set to `0` to keep the built-in breakpoints. The `wide_panel` layout stays side by side. |
 | `show_animations` | No | `true` | Show subtle weather icon, forecast, and hourly row animations. Respects reduced-motion settings. |
 | `show_radar` | No | `true` | Show or hide the radar panel. |
 | `show_map_controls` | No | `true` | Show or hide map zoom controls. |
@@ -497,6 +497,10 @@ The development build removes previous calendar days from daily and twice-daily 
 
 Sensor changes preserve the map and selected frame. A stationary radar checks for updated images every five minutes. Pausing a multi-frame loop defers the image update until playback resumes. Single-frame maps and enabled US warning overlays still refresh.
 
+### Finding readings on a short dashboard card
+
+In the development build, scroll the weather panel vertically to reach detail tiles that extend below a fixed height. Scroll the daily forecast horizontally if the weather column is narrow. To stack panels earlier, set `stack_below` to the desired card width in pixels. For example, `stack_below: 950` stacks a 900-pixel card even on a wide monitor.
+
 ### Forecast data unavailable
 
 1. Verify the selected weather entity exists.
@@ -539,6 +543,8 @@ RadarWise displays feels-like temperature automatically when the selected Home A
 3. Or keep **Home Assistant sensors** and choose `air_quality_entity`, `pollen_entity`, `tree_pollen_entity`, `grass_pollen_entity`, `weed_pollen_entity`, or `mold_pollen_entity`.
 4. Confirm `show_environment` is enabled.
 5. Open-Meteo provides AQI, UV index, and pollen, but not mold. Mold requires a Home Assistant sensor.
+
+The development build waits for both coordinates from the card settings or Home Assistant before requesting Open-Meteo data. When the location changes, the card clears the old location’s readings while it loads the new ones.
 
 ### UV index does not show
 
