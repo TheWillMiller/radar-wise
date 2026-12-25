@@ -9584,6 +9584,7 @@ var require_leaflet_src = __commonJS({
 
 // src/radarwise-card.js
 var CARD_VERSION = "0.8.24";
+var RADAR_REFRESH_MS = 5 * 60 * 1e3;
 var FORECAST_REFRESH_MS = 15 * 60 * 1e3;
 var ENVIRONMENT_REFRESH_MS = 60 * 60 * 1e3;
 var CARD_TYPES = ["radarwise-card", "radar-wise-card", "weatherwise-card", "weather-wise-card"];
@@ -9639,6 +9640,19 @@ var RADARWISE_FORECAST_FEATURES = {
   twice_daily: 4
 };
 var RADARWISE_FORECAST_TYPES = ["hourly", "daily", "twice_daily"];
+var RADARWISE_SECTIONS = {
+  clock: { name: "Clock and environment", selector: ".clock-context" },
+  summary: { name: "Forecast summary", selector: ".forecast-summary" },
+  current: { name: "Current conditions", selector: ".current-row" },
+  hourly: { name: "Hourly timeline", selector: ".section-title, .hourly-left" },
+  daily: { name: "Daily forecast", selector: ".daily-strip" },
+  details: { name: "Detail tiles", selector: ".details-grid" },
+  radar: { name: "Radar map", selector: ".right" }
+};
+function sectionOrder(value) {
+  const keys = Object.keys(RADARWISE_SECTIONS);
+  return Array.isArray(value) && value.length === keys.length && keys.every((key) => value.includes(key)) ? value.slice() : null;
+}
 var RADARWISE_LAYOUTS = {
   auto: "Auto",
   wide_panel: "Wide panel",
@@ -10375,6 +10389,9 @@ function isRadarWisePollenEntity(entityId, state, kind = "") {
   const source = String(kind).toLowerCase();
   return pollenish && (haystack.includes(source) || haystack.includes(`${source}_pollen`) || haystack.includes(`${source} pollen`));
 }
+function customSensorDecimals(value) {
+  return /^[0-6]$/.test(String(value ?? "").trim()) && ["string", "number"].includes(typeof value) ? { decimals: Number(value) } : {};
+}
 var RadarWiseCard = class extends HTMLElement {
   static getStubConfig() {
     return {
@@ -10485,6 +10502,7 @@ var RadarWiseCard = class extends HTMLElement {
     this._ensureEnvironmentRefreshTimer();
     this._refreshEnvironmentIfStale();
     this._resumeRadarIfNeeded();
+    this._setupCardResizeObserver();
     if (this._config.timeline_autoscroll && this.shadowRoot?.querySelector(".hourly-left")) {
       this._scheduleTimelineScrollStart();
     }
@@ -10815,6 +10833,7 @@ var RadarWiseCard = class extends HTMLElement {
       radar_controls: config.radar_controls !== false,
       show_warning_overlay: config.show_warning_overlay !== false,
       show_animations: config.show_animations !== false,
+      section_order: sectionOrder(config.section_order),
       panel_order: (() => {
         const def = ["clock", "weather", "radar"];
         const o = config.panel_order;
@@ -10864,6 +10883,7 @@ var RadarWiseCard = class extends HTMLElement {
       if (!entity) return null;
       return {
         entity,
+        ...customSensorDecimals(item.decimals),
         name: String(item.name || item.label || "").trim(),
         icon: String(item.icon || "").trim(),
         unit: String(item.unit || item.unit_of_measurement || "").trim()
@@ -10873,7 +10893,10 @@ var RadarWiseCard = class extends HTMLElement {
   _renderKey() {
     const stateObj = this._hass?.states?.[this._config.entity];
     const attrs = stateObj?.attributes || {};
+    const sun = this._hass?.states?.["sun.sun"];
     return JSON.stringify({
+      location: this._latLon(),
+      sun: [sun?.state, this._numberOr(sun?.attributes?.elevation, NaN) >= 0, sun?.attributes?.next_rising, sun?.attributes?.next_setting],
       entity: this._config.entity,
       humidityEntity: this._config.humidity_entity,
       temperatureEntity: this._config.temperature_entity,
@@ -10895,9 +10918,10 @@ var RadarWiseCard = class extends HTMLElement {
           sensor.name,
           sensor.icon,
           sensor.unit,
+          sensor.decimals,
           state?.state,
           state?.attributes?.friendly_name,
-          state?.attributes?.unit_of_measurement,
+          state?.attributes?.unit_of_measurement ?? state?.attributes?.native_unit_of_measurement,
           state?.attributes?.icon
         ].join(":");
       }).join("|"),
@@ -11189,22 +11213,71 @@ var RadarWiseCard = class extends HTMLElement {
     });
   }
   _forecastDateKey(dateLike) {
+    if (typeof dateLike === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateLike)) return dateLike;
     const date = new Date(dateLike);
     if (Number.isNaN(date.getTime())) return "";
-    const parts = new Intl.DateTimeFormat("en-US", this._timeZoneOptions({
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit"
-    })).formatToParts(date);
+    const zone = this._resolvedTimeZone();
+    if (!this._dateFormatter || this._dateFormatterZone !== zone) {
+      this._dateFormatterZone = zone;
+      this._dateFormatter = new Intl.DateTimeFormat("en-US", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        timeZone: zone
+      });
+    }
+    const parts = this._dateFormatter.formatToParts(date);
     const valueFor = (type) => parts.find((part) => part.type === type)?.value;
     const year = valueFor("year");
     const month = valueFor("month");
     const day = valueFor("day");
     return year && month && day ? `${year}-${month}-${day}` : "";
   }
-  _render() {
+  _upcomingForecasts(periods, today) {
+    return (periods || []).filter((item) => {
+      const key = this._forecastDateKey(item?.datetime);
+      return !key || key >= today;
+    });
+  }
+  // Keep the map, controls, observers and scrolling containers alive on data updates.
+  // Config changes and changes to the radar source still use the full render below.
+  _updateReadings(markup) {
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const updates = [];
+    for (const selector of [
+      ".clock-context",
+      ".forecast-summary",
+      ".section-title",
+      ".hourly-left",
+      ".current-icon",
+      ".cond-block",
+      ".temp-block",
+      ".daily-strip",
+      ".details-grid",
+      ".debug-panel"
+    ]) {
+      const current = this.shadowRoot.querySelector(selector);
+      const next = template.content.querySelector(selector);
+      if (!current && !next) continue;
+      if (!current || !next) return false;
+      if (selector === ".debug-panel") next.open = current.open;
+      if (!current.isEqualNode(next)) updates.push({ selector, current, next });
+    }
+    for (const { selector, current, next } of updates) {
+      if (selector === ".hourly-left" || selector === ".daily-strip") {
+        current.className = next.className;
+        current.replaceChildren(...next.childNodes);
+        if (selector === ".hourly-left" && this._config.timeline_autoscroll) this._scheduleTimelineScrollStart();
+      } else {
+        current.replaceWith(next);
+      }
+    }
+    return true;
+  }
+  _render(now = /* @__PURE__ */ new Date()) {
     if (!this.shadowRoot) return;
-    this._stopTimelineScroll();
+    this._weatherIconSequence = 0;
     const text = this._texts();
     const stateObj = this._hass?.states?.[this._config.entity];
     const attrs = stateObj?.attributes || {};
@@ -11217,8 +11290,9 @@ var RadarWiseCard = class extends HTMLElement {
     const windInfo = this._windInfo(attrs, units);
     const wind = windInfo.display;
     const hourly = this._forecasts.hourly || [];
-    const daily = this._forecasts.daily || [];
-    const twiceDaily = this._forecasts.twice_daily || [];
+    this._forecastDay = this._forecastDateKey(now);
+    const daily = this._upcomingForecasts(this._forecasts.daily, this._forecastDay);
+    const twiceDaily = this._upcomingForecasts(this._forecasts.twice_daily, this._forecastDay);
     const forecastSources = [hourly, twiceDaily, daily];
     const humidityInfo = this._humidityInfo(attrs, forecastSources);
     const dewPointInfo = this._dewPointInfo(attrs, units, forecastSources);
@@ -11229,7 +11303,6 @@ var RadarWiseCard = class extends HTMLElement {
     const mainPeriods = this._mainForecastPeriods(hourly, daily, twiceDaily);
     const hiLo = this._formatHiLo(daily, hourly, units);
     const sun = sunStateObj?.attributes || {};
-    const now = /* @__PURE__ */ new Date();
     const needsEntity = !this._config.entity;
     const unavailable = needsEntity || !stateObj || condition === "unavailable" || condition === "unknown";
     const provider = this._resolvedRadarProvider();
@@ -11239,9 +11312,8 @@ var RadarWiseCard = class extends HTMLElement {
     const forecastSummary = this._forecastSummary({ hourly, daily, twiceDaily, units, condition: displayCondition });
     const environmentTiles = content.environment ? this._renderEnvironmentTiles() : "";
     const currentUvBadge = this._renderCurrentUv(attrs);
-    if (!content.right) this._teardownRadar();
-    this.shadowRoot.innerHTML = `
-      <style>${this._styles()}</style>
+    const radarContext = JSON.stringify([provider, this._latLon(), this._language()]);
+    const markup = `
       <ha-card style="--ww-font-scale:${this._config.font_scale};--radarwise-font-family:${_wwEscape(RADARWISE_FONT_STACKS[this._config.font_family] || RADARWISE_FONT_STACKS.auto)}">
         <div class="card-outer">
           <div class="card-grid layout-${_wwEscape(layout)} content-${_wwEscape(content.mode)} density-${_wwEscape(density)} panels-${content.panelCount} ${content.right ? "" : "no-radar"} ${content.timeline ? "" : "no-timeline"} ${content.forecast ? "" : "no-forecast"} ${content.left ? "" : "no-left"} ${content.center ? "" : "no-center"}" style="${(() => {
@@ -11323,17 +11395,39 @@ var RadarWiseCard = class extends HTMLElement {
         </div>
       </ha-card>
     `;
+    if (this._renderedConfig === this._config && this._radarContext === radarContext && this.shadowRoot.querySelector(".card-grid") && this._updateReadings(markup)) return;
+    this._renderedConfig = this._config;
+    this._radarContext = radarContext;
+    this._stopTimelineScroll();
+    this._teardownRadar();
+    this.shadowRoot.innerHTML = `<style>${this._styles()}</style>${markup}`;
+    if (this._config.section_order) this._arrangeSections();
     if (content.right) {
-      this._teardownRadar();
       this._radarProviderRendered = provider;
       this._wireRadarControls();
       window.requestAnimationFrame(() => this._scheduleRadarInit(provider));
     }
-    this._updateClock();
+    this._updateClock(now);
     if (this._config.timeline_autoscroll && content.timeline) {
       this._scheduleTimelineScrollStart();
     }
     this._setupCardResizeObserver();
+  }
+  _arrangeSections() {
+    const grid = this.shadowRoot.querySelector(".card-grid");
+    if (!grid) return;
+    const blocks = [];
+    for (const key of this._config.section_order) {
+      const nodes = grid.querySelectorAll(RADARWISE_SECTIONS[key].selector);
+      if (!nodes.length) continue;
+      const block = document.createElement("section");
+      block.className = ["current", "daily", "details"].includes(key) ? "stack-block center" : "stack-block";
+      block.dataset.section = key;
+      block.append(...nodes);
+      blocks.push(block);
+    }
+    grid.replaceChildren(...blocks);
+    grid.classList.add("section-stack");
   }
   _gridTemplate(content) {
     const order = Array.isArray(this._config.panel_order) ? this._config.panel_order : ["clock", "weather", "radar"];
@@ -11458,8 +11552,11 @@ var RadarWiseCard = class extends HTMLElement {
       </details>
     `;
   }
-  _updateClock() {
-    const now = /* @__PURE__ */ new Date();
+  _updateClock(now = /* @__PURE__ */ new Date()) {
+    if (this._forecastDay && this._forecastDay !== this._forecastDateKey(now)) {
+      this._render(now);
+      this._refreshForecasts();
+    }
     const time = this.shadowRoot?.getElementById("clock-time");
     const ampm = this.shadowRoot?.getElementById("clock-ampm");
     const date = this.shadowRoot?.getElementById("clock-date");
@@ -11741,7 +11838,7 @@ var RadarWiseCard = class extends HTMLElement {
     const state = this._hass?.states?.[entityId];
     const attrs = state?.attributes || {};
     const label = sensor.name || attrs.friendly_name || entityId;
-    const value = this._customSensorValue(state, sensor.unit);
+    const value = this._customSensorValue(state, sensor.unit, sensor.decimals);
     const icon = this._customSensorIcon(sensor.icon || attrs.icon);
     return `
       <div class="stat custom-sensor-stat" title="${_wwEscape(entityId)}">
@@ -11753,13 +11850,13 @@ var RadarWiseCard = class extends HTMLElement {
       </div>
     `;
   }
-  _customSensorValue(state, overrideUnit = "") {
+  _customSensorValue(state, overrideUnit = "", decimals) {
     if (!state || state.state === "unknown" || state.state === "unavailable") return "--";
     const raw = state.state;
     const unit = String(overrideUnit || state.attributes?.unit_of_measurement || state.attributes?.native_unit_of_measurement || "").trim();
     const number = this._numberOr(raw, NaN);
     if (Number.isFinite(number)) {
-      const rounded = Math.abs(number) < 10 ? Math.round(number * 10) / 10 : Math.round(number);
+      const rounded = Number.isInteger(decimals) && decimals >= 0 && decimals <= 6 ? number.toFixed(decimals) : Math.abs(number) < 10 ? Math.round(number * 10) / 10 : Math.round(number);
       return `${rounded}${unit ? ` ${unit}` : ""}`.trim();
     }
     return `${this._titleCase(raw)}${unit ? ` ${unit}` : ""}`.trim();
@@ -11941,7 +12038,7 @@ var RadarWiseCard = class extends HTMLElement {
     if (!holder || this._radarMap) return;
     try {
       await this._loadLeaflet();
-      if (!window.L || !holder.isConnected) return;
+      if (!window.L || !holder.isConnected || this._radarMap || provider !== this._resolvedRadarProvider()) return;
       const { lat, lon } = this._latLon();
       const isBom = provider === "bom";
       const isRainViewer = provider === "rainviewer";
@@ -11966,21 +12063,31 @@ var RadarWiseCard = class extends HTMLElement {
       this._radarMap.invalidateSize();
       [120, 350, 800, 1600].forEach((delay) => window.setTimeout(() => this._radarMap?.invalidateSize(), delay));
       this._watchRadarSize(holder, provider);
-      await this._loadRadarLoop(provider);
-      await this._loadWarningOverlay();
-      this._radarMap.on("moveend zoomend", () => {
+      const map = this._radarMap;
+      this._radarRefreshTimer = window.setInterval(() => this._refreshRadarData(provider), RADAR_REFRESH_MS);
+      await this._refreshRadarData(provider);
+      if (map !== this._radarMap) return;
+      map.on("moveend zoomend", () => {
         window.clearTimeout(this._radarReloadTimer);
-        this._radarReloadTimer = window.setTimeout(async () => {
-          await this._loadRadarLoop(provider);
-          await this._loadWarningOverlay();
-        }, 500);
+        this._radarReloadTimer = window.setTimeout(() => this._refreshRadarData(provider), 500);
       });
     } catch (err) {
       this._setRadarLabel(this._t("radarUnavailable"));
       this._teardownRadar();
     }
   }
+  async _refreshRadarData(provider) {
+    if (!this._radarMap || !this.isConnected) return;
+    this._radarRefreshPending = !this._radarPlaying && this._radarLayers.length > 1;
+    const requests = [this._loadWarningOverlay()];
+    if (!this._radarRefreshPending) requests.push(this._loadRadarLoop(provider));
+    const results = await Promise.allSettled(requests);
+    if (results.some((result) => result.status === "rejected")) this._setRadarLabel(this._t("radarUnavailable"));
+  }
   _teardownRadar() {
+    window.clearInterval(this._radarRefreshTimer);
+    this._radarRefreshTimer = null;
+    this._radarRefreshPending = false;
     window.clearInterval(this._radarTimer);
     window.clearTimeout(this._radarReloadTimer);
     this._radarResizeObserver?.disconnect?.();
@@ -12191,10 +12298,17 @@ var RadarWiseCard = class extends HTMLElement {
     await this._loadNoaaLoop();
   }
   async _loadRainViewerLoop() {
+    const map = this._radarMap;
+    const request = this._rainViewerRequest = (this._rainViewerRequest || 0) + 1;
     const label = this.shadowRoot?.getElementById("radar-lbl");
     try {
       const response = await fetch("https://api.rainviewer.com/public/weather-maps.json");
       const data = await response.json();
+      if (map !== this._radarMap || request !== this._rainViewerRequest) return;
+      if (!this._radarPlaying && this._radarLayers.length > 1) {
+        this._radarRefreshPending = true;
+        return;
+      }
       const frames = this._rainViewerFrames(data);
       const host = data?.host || "https://tilecache.rainviewer.com";
       if (!frames.length) throw new Error("No RainViewer frames");
@@ -12212,7 +12326,7 @@ var RadarWiseCard = class extends HTMLElement {
       if (label) label.textContent = `${this._shortTime(this._radarLayers[this._radarLayers.length - 1].time)} ${this._radarLabelText}`;
       this._animateRadar(this._radarLabelText);
     } catch (err) {
-      if (label) label.textContent = this._t("rainviewerUnavailable");
+      if (map === this._radarMap && request === this._rainViewerRequest && label) label.textContent = this._t("rainviewerUnavailable");
     }
   }
   async _loadNoaaLoop() {
@@ -12497,6 +12611,7 @@ var RadarWiseCard = class extends HTMLElement {
   _toggleRadarPlayback() {
     this._radarPlaying = !this._radarPlaying;
     this._updateRadarPlayButton();
+    if (this._radarPlaying && this._radarRefreshPending) this._refreshRadarData(this._resolvedRadarProvider());
   }
   _updateRadarPlayButton() {
     const button = this.shadowRoot?.querySelector('[data-radar-action="play"]');
@@ -12701,17 +12816,10 @@ var RadarWiseCard = class extends HTMLElement {
   }
   async _loadWarningOverlay() {
     if (!this._radarMap || !window.L || this._config.show_warning_overlay === false || this._config.country !== "us") return;
-    this._warningLayer?.remove?.();
-    this._warningLayer = null;
-    this._warningPopupMarker = null;
+    const map = this._radarMap;
+    const request = this._warningRequest = (this._warningRequest || 0) + 1;
     const label = this.shadowRoot?.getElementById("radar-lbl");
     const alert = this.shadowRoot?.getElementById("radar-alert");
-    if (alert) {
-      alert.hidden = true;
-      alert.textContent = "";
-      alert.onclick = null;
-      alert.onkeydown = null;
-    }
     const { lat, lon } = this._latLon();
     try {
       const response = await fetch(`https://api.weather.gov/alerts/active?point=${lat},${lon}`, {
@@ -12722,6 +12830,16 @@ var RadarWiseCard = class extends HTMLElement {
       });
       if (!response.ok) throw new Error("NWS alerts unavailable");
       const data = await response.json();
+      if (map !== this._radarMap || request !== this._warningRequest) return;
+      this._warningLayer?.remove?.();
+      this._warningLayer = null;
+      this._warningPopupMarker = null;
+      if (alert) {
+        alert.hidden = true;
+        alert.textContent = "";
+        alert.onclick = null;
+        alert.onkeydown = null;
+      }
       const features = Array.isArray(data?.features) ? data.features : [];
       if (!features.length) return;
       const group = window.L.layerGroup();
@@ -13163,9 +13281,10 @@ var RadarWiseCard = class extends HTMLElement {
     }
   }
   _dayName(dateLike) {
+    const calendarDay = typeof dateLike === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateLike);
     const date = new Date(dateLike);
     if (Number.isNaN(date.getTime())) return "--";
-    return new Intl.DateTimeFormat(this._localeCode(), this._timeZoneOptions({ weekday: "short" })).format(date);
+    return new Intl.DateTimeFormat(this._localeCode(), calendarDay ? { weekday: "short", timeZone: "UTC" } : this._timeZoneOptions({ weekday: "short" })).format(date);
   }
   _longDate(date) {
     return new Intl.DateTimeFormat(this._localeCode(), this._timeZoneOptions({
@@ -13302,6 +13421,7 @@ var RadarWiseCard = class extends HTMLElement {
       .center{min-width:0;display:flex;flex-direction:column;padding:18px 24px;border-right:1px solid rgba(255,255,255,0.22);overflow:hidden;container-type:inline-size;container-name:ww-center}
       .current-row{display:flex;align-items:center;gap:18px;margin-bottom:12px;min-width:0;min-height:86px;overflow:visible}
       .current-icon{width:72px;height:72px;flex-shrink:0;display:grid;place-items:center}
+      .current-icon>svg{width:min(62px,100%);height:auto}
       .cond-block{flex:1;min-width:0}
       .cond-name-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}
       .cond-name{font-size:calc(36px * var(--ww-font-scale,1));font-weight:800;color:var(--ww-text);line-height:1.05;overflow-wrap:anywhere}
@@ -13500,6 +13620,13 @@ var RadarWiseCard = class extends HTMLElement {
       .card-grid .center .daily-strip.daily-paired{display:flex;align-items:stretch;overflow:auto;min-height:0;max-height:none;flex:1 1 auto}
       .daily-paired .fc-day-column{display:grid;grid-template-rows:minmax(150px,1fr) minmax(150px,1fr);gap:8px;flex:1 0 100px;min-width:0}
       .daily-paired .fc-slot{min-height:150px;gap:4px}
+      ha-card>.card-outer>.card-grid.section-stack,ha-card>.card-outer>.card-grid.section-stack.no-radar{display:block;height:auto;max-height:none}
+      .card-grid.section-stack .stack-block{display:block;padding:12px 16px;min-width:0;border-right:none}
+      .card-grid.section-stack .stack-block+.stack-block{border-top:1px solid var(--ww-line)}
+      .section-stack .stack-block>.clock-context,.section-stack .clock-context .clock-date,.section-stack .stack-block>.forecast-summary,.section-stack .stack-block>.current-row{margin-bottom:0}
+      .card-grid.section-stack .stack-block>.daily-strip{margin:0;overflow:auto;max-height:none;grid-template-columns:repeat(var(--ww-forecast-count,5),minmax(90px,1fr))}
+      .card-grid.section-stack .stack-block>.hourly-left{overflow-y:auto;max-height:360px;padding:0}
+      .card-grid.section-stack .stack-block>.right,.card-grid.section-stack .stack-block #rmap{height:300px;min-height:300px;border-radius:12px}
     `;
   }
 };
@@ -13576,13 +13703,14 @@ var RadarWiseCardEditor = class extends HTMLElement {
     return Object.entries(states).filter(([entityId, state]) => entityId.startsWith("weather.") || entityId.startsWith("sensor.") || entityId.startsWith("input_number.") || entityId.startsWith("number.") || isRadarWiseHumidityEntity(entityId, state) || isRadarWiseTemperatureEntity(entityId, state) || isRadarWiseDewPointEntity(entityId, state) || isRadarWiseWindSpeedEntity(entityId, state) || isRadarWiseWindDirectionEntity(entityId, state) || isRadarWiseAirQualityEntity(entityId, state) || isRadarWiseUvIndexEntity(entityId, state) || isRadarWisePollenEntity(entityId, state)).map(([entityId, state]) => `${entityId}:${state.attributes?.friendly_name || ""}:${state.attributes?.device_class || ""}`).sort().join("|");
   }
   _movePanel(key, direction) {
-    const order = (this._config.panel_order || ["clock", "weather", "radar"]).slice();
+    const sections = sectionOrder(this._config.section_order);
+    const order = sections || (this._config.panel_order || ["clock", "weather", "radar"]).slice();
     const from = order.indexOf(key);
     const to = from + direction;
     if (from < 0 || ![-1, 1].includes(direction) || to < 0 || to >= order.length) return;
     order.splice(from, 1);
     order.splice(to, 0, key);
-    this._setValue("panel_order", order);
+    this._setValue(sections ? "section_order" : "panel_order", order);
   }
   _setValue(key, value) {
     const numberKeys = ["font_scale", "latitude", "longitude", "hourly_count", "forecast_count", "card_height", "card_max_height", "radar_zoom", "radar_speed"];
@@ -13606,10 +13734,11 @@ var RadarWiseCardEditor = class extends HTMLElement {
     sensors[index][key] = value;
     const cleaned = sensors.map((sensor) => ({
       entity: String(sensor.entity || "").trim(),
+      ...customSensorDecimals(sensor.decimals),
       name: String(sensor.name || "").trim(),
       icon: String(sensor.icon || "").trim(),
       unit: String(sensor.unit || "").trim()
-    })).filter((sensor) => sensor.entity || sensor.name || sensor.icon || sensor.unit);
+    })).filter((sensor) => sensor.entity || sensor.name || sensor.icon || sensor.unit || sensor.decimals !== void 0);
     this._config = { ...this._config, custom_sensors: cleaned, show_custom_sensors: true };
     this.dispatchEvent(new CustomEvent("config-changed", {
       detail: { config: this._config },
@@ -13622,6 +13751,8 @@ var RadarWiseCardEditor = class extends HTMLElement {
     if (!this.shadowRoot) return;
     this._rendered = true;
     const config = this._config || {};
+    const sections = sectionOrder(config.section_order);
+    const order = sections || config.panel_order || ["clock", "weather", "radar"];
     const entities = this._weatherEntities();
     const humiditySensors = this._humidityEntities();
     const temperatureSensors = this._temperatureEntities();
@@ -13864,6 +13995,12 @@ var RadarWiseCardEditor = class extends HTMLElement {
                 <div class="grid" style="margin-top:10px">
                   <label>Label <input data-custom-sensor-index="${index}" data-custom-sensor-field="name" value="${_wwEscape(sensor?.name || "")}" placeholder="Auto name"></label>
                   <label>Icon <input data-custom-sensor-index="${index}" data-custom-sensor-field="icon" value="${_wwEscape(sensor?.icon || "")}" placeholder="mdi:pool-thermometer"></label>
+                  <label>Decimals
+                    <select data-custom-sensor-index="${index}" data-custom-sensor-field="decimals">
+                      <option value="">Automatic</option>
+                      ${[0, 1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${customSensorDecimals(sensor?.decimals).decimals === n ? "selected" : ""}>${n}</option>`).join("")}
+                    </select>
+                  </label>
                   <label>Unit override <input data-custom-sensor-index="${index}" data-custom-sensor-field="unit" value="${_wwEscape(sensor?.unit || "")}" placeholder="Auto unit"></label>
                 </div>
               </div>
@@ -14081,10 +14218,12 @@ var RadarWiseCardEditor = class extends HTMLElement {
             </button>
           </div>
           <div class="hint" style="margin-top:10px">Auto is recommended for most dashboards \u2014 it switches between wide and stacked depending on how much space the card has.</div>
-          <div class="panel-order-label">Panel order - drag or use the arrow buttons</div>
+          <label><input id="section_stack" type="checkbox" ${sections ? "checked" : ""}> Arrange individual sections in a vertical stack</label>
+          <div class="hint">This replaces the column layout until unchecked. Hidden sections keep their positions.</div>
+          <div class="panel-order-label">${sections ? "Section" : "Panel"} order - drag or use the arrow buttons</div>
           <div class="panel-order-list" id="panel-order-list">
-            ${(config.panel_order || ["clock", "weather", "radar"]).map((key, index) => {
-      const meta = {
+            ${order.map((key, index) => {
+      const meta = sections ? { name: RADARWISE_SECTIONS[key].name, desc: "", icon: "" } : {
         clock: { name: "Clock & Timeline", desc: "Time, date, forecast summary, hourly list", icon: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/><path d="M12 7v5l3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>` },
         weather: { name: "Current Weather", desc: "Condition, temperature, forecast cards, stats", icon: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="10" r="4" fill="#fbbf24"/><path d="M5 17a5 5 0 0 1 14 0" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round"/></svg>` },
         radar: { name: "Radar Map", desc: "Live radar, warnings, playback controls", icon: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/><path d="M12 12 L18 6" stroke="#2a7a94" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="#2a7a94"/></svg>` }
@@ -14094,11 +14233,11 @@ var RadarWiseCardEditor = class extends HTMLElement {
                 <span class="panel-order-icon" style="color:var(--primary-color,#2a7a94)">${meta.icon}</span>
                 <div class="panel-order-text"><div class="panel-order-name">${_wwEscape(meta.name)}</div><div class="panel-order-desc">${_wwEscape(meta.desc)}</div></div>
                 <button type="button" class="panel-move" data-move-panel="${_wwEscape(key)}" data-direction="-1" aria-label="Move ${_wwEscape(meta.name)} up" ${index === 0 ? "disabled" : ""}>\u2191</button>
-                <button type="button" class="panel-move" data-move-panel="${_wwEscape(key)}" data-direction="1" aria-label="Move ${_wwEscape(meta.name)} down" ${index === 2 ? "disabled" : ""}>\u2193</button>
+                <button type="button" class="panel-move" data-move-panel="${_wwEscape(key)}" data-direction="1" aria-label="Move ${_wwEscape(meta.name)} down" ${index === order.length - 1 ? "disabled" : ""}>\u2193</button>
               </div>`;
     }).join("")}
           </div>
-          <div class="col-widths">
+          <div class="col-widths" ${sections ? 'style="display:none"' : ""}>
             ${(config.panel_order || ["clock", "weather", "radar"]).map((key, i) => {
       const names = { clock: "Clock & Timeline", weather: "Current Weather", radar: "Radar Map" };
       const w = (config.column_widths || [25, 50, 25])[i] || 25;
@@ -14197,6 +14336,9 @@ var RadarWiseCardEditor = class extends HTMLElement {
         stackVal.textContent = v === 0 ? "Off" : `${v}px`;
       });
     }
+    this.shadowRoot.getElementById("section_stack")?.addEventListener("change", (event) => {
+      this._setValue("section_order", event.target.checked ? Object.keys(RADARWISE_SECTIONS) : void 0);
+    });
     this.shadowRoot.querySelectorAll("[data-move-panel]").forEach((button) => {
       button.addEventListener("click", () => {
         const key = button.dataset.movePanel;
@@ -14238,13 +14380,13 @@ var RadarWiseCardEditor = class extends HTMLElement {
         e.preventDefault();
         clearOver();
         if (!dragKey || item.dataset.panel === dragKey) return;
-        const current = (this._config.panel_order || ["clock", "weather", "radar"]).slice();
+        const current = order.slice();
         const fromIdx = current.indexOf(dragKey);
         const toIdx = current.indexOf(item.dataset.panel);
         if (fromIdx === -1 || toIdx === -1) return;
         current.splice(fromIdx, 1);
         current.splice(toIdx, 0, dragKey);
-        this._setValue("panel_order", current);
+        this._setValue(sections ? "section_order" : "panel_order", current);
       });
     });
   }

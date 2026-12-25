@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- #43 — Update readings without rebuilding the map, controls or unchanged forecast animations. Refresh stationary radar and warning data every five minutes. Keep the selected frame while paused and prevent duplicate map initialization.
+- #42 — Advance daily and twice-daily forecasts by the configured local calendar day. Keep date-only labels consistent across time zones.
+- #41 — Add optional per-sensor decimal places (0–6) in YAML and the visual editor. Existing tiles keep automatic rounding.
+- #36 — Add opt-in vertical `section_order` with drag and arrow controls for independent placement of the clock, summary, current conditions, hourly list, daily cards, detail tiles and radar. Retain the original grouped layout by default.
+- Fit current-condition icons to narrow cards. Add browser and unit regressions for playback, midnight, independent section order and precision.
+
 ## 0.8.24
 
 ### Fixed

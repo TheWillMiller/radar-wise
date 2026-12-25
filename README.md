@@ -293,7 +293,33 @@ custom_sensors:
     unit: in
 ```
 
-Each item supports `entity`, `name`, `icon`, and `unit`. If `name`, `icon`, or `unit` are omitted, RadarWise uses the entity's friendly name, icon, and unit where available.
+Each item supports `entity`, `name`, `icon`, `unit`, and optional `decimals` (0–6, development build). If `name`, `icon`, or `unit` are omitted, RadarWise uses the entity's friendly name, icon, and unit where available.
+
+### Development build
+
+Choose **Decimals** in a custom detail block to show a fixed number of decimal places. For example, a reading of 0.017 ppm keeps all three digits with `decimals: 3`. Leave the selector on **Automatic** to keep existing rounding. The unit override only changes the label.
+
+```yaml
+type: custom:radarwise-card
+entity: weather.home
+custom_sensors:
+  - entity: sensor.ozone
+    name: Ozone
+    decimals: 3
+```
+
+### Reorder individual sections
+
+In the development build, enable **Arrange individual sections in a vertical stack** and drag sections or use the arrow buttons. To put the forecast at the top, for example, use this configuration.
+
+```yaml
+type: custom:radarwise-card
+entity: weather.home
+section_order: [daily, current, summary, hourly, radar, clock, details]
+forecast_layout: paired
+```
+
+Include all seven names exactly once. Hidden sections keep their positions. This option uses a single column at every width and takes precedence over the regular layout, column widths, and card height. Uncheck the option or remove `section_order` to restore your existing panel settings. Invalid lists fall back to grouped panels.
 
 ## Theme Support
 
@@ -410,10 +436,11 @@ Radar location and map controls:
 | `show_sunset` | No | `true` | Show or hide the sunset detail tile. |
 | `show_environment` | No | `true` | Show or hide the optional AQI/pollen cluster beside the clock/date. |
 | `show_custom_sensors` | No | `true` | Show or hide optional custom sensor blocks below the weather detail stat row. |
-| `custom_sensors` | No | `[]` | Optional sensor detail blocks. Each item supports `entity`, `name`, `icon`, and `unit`. The visual editor exposes three slots; YAML supports up to six. |
+| `custom_sensors` | No | `[]` | Optional sensor detail blocks. Each item supports `entity`, `name`, `icon`, `unit`, and optional `decimals` (0–6, development build). The visual editor exposes three slots; YAML supports up to six. |
 | `show_timeline` | No | `true` | Show or hide the left hourly/forecast list. |
 | `show_forecast` | No | `true` | Show or hide the daily/twice-daily forecast card strip. |
 | `timeline_autoscroll` | No | `false` | Slowly auto-scroll long forecast lists. Manual scrolling pauses it briefly. |
+| `section_order` | No | Disabled | Development build. A complete list of all seven sections enables the vertical stack described above. |
 | `panel_order` | No | `["clock", "weather", "radar"]` | Order of the three major panels. Values must include `clock`, `weather`, and `radar`. |
 | `column_widths` | No | `[25, 50, 25]` | Percentage widths for the ordered panels. Total should equal 100. |
 | `stack_below` | No | `0` | Pixel width threshold for forcing vertical layout. Use `0` or leave unset to disable. |
@@ -463,6 +490,12 @@ Available for custom Home Assistant dashboards, Lovelace cards, and kiosk interf
 4. Restart Home Assistant if needed.
 5. Check that the dashboard resource exists.
 6. Open the browser console and look for RadarWise errors.
+
+### When forecasts and radar update
+
+The development build removes previous calendar days from daily and twice-daily forecasts at midnight in the selected time zone, then requests updated weather. Date-only values keep their calendar day. If the provider has no current or future dates, the card waits for new data.
+
+Sensor changes preserve the map and selected frame. A stationary radar checks for updated images every five minutes. Pausing a multi-frame loop defers the image update until playback resumes. Single-frame maps and enabled US warning overlays still refresh.
 
 ### Forecast data unavailable
 
@@ -555,7 +588,7 @@ font_scale: 0.85
 
 Leaving either forecast source blank uses the main weather entity. A source without hourly support leaves the hourly area empty; daily cards no longer repeat hourly periods. You can hide an unavailable section with `show_timeline: false` or `show_forecast: false`. Changing a forecast source refreshes it immediately.
 
-Use the editor's arrow buttons to reorder panels with a mouse, touch, or keyboard when dragging is unavailable. The three existing panel groups remain intact. `forecast_layout: paired` addresses the day/night alignment portion of #36; independently ordering current conditions, the hourly list, summary, and daily cards remains future work.
+Use the editor's arrow buttons to reorder panels with a mouse, touch, or keyboard when dragging is unavailable. The default layout keeps the three panel groups. Individual section ordering is optional and works with `forecast_layout: paired`.
 
 The editable card source and generated HACS asset are:
 

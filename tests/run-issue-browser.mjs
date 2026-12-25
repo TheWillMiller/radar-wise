@@ -19,7 +19,7 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${server.address().port}/tests/issue-browser.html`;
 const results = [];
 try {
-  for (const [name, type, options] of [['chromium', chromium, { channel: process.env.RADARWISE_CHROMIUM_CHANNEL || undefined }], ['webkit', webkit, {}]]) {
+  for (const [name, type, options] of [['chromium', chromium, { channel: process.env.RADARWISE_CHROMIUM_CHANNEL || undefined, executablePath: process.env.RADARWISE_CHROMIUM_PATH || undefined }], ['webkit', webkit, {}]]) {
     const browser = await type.launch({ headless: true, ...options });
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
@@ -46,6 +46,16 @@ try {
       await editor.locator('[data-panel="radar"]').dragTo(editor.locator('[data-panel="clock"]'));
       const dragOrder = await page.evaluate(() => window.editorEvents.at(-1)?.panel_order.join());
       if (dragOrder !== 'radar,clock,weather') throw new Error(`native drag order ${dragOrder}`);
+      await editor.locator('#section_stack').check();
+      await editor.getByRole('button', { name: 'Move Daily forecast up', exact: true }).press('Enter');
+      const stacked = await page.evaluate(() => window.editorEvents.at(-1));
+      if (stacked.section_order[3] !== 'daily' || stacked.panel_order.join() !== dragOrder) throw new Error('independent section ordering');
+      await editor.locator('[data-panel="current"]').dragTo(editor.locator('[data-panel="clock"]'));
+      if (await page.evaluate(() => window.editorEvents.at(-1).section_order[0]) !== 'current') throw new Error('native section drag');
+      await editor.locator('#section_stack').uncheck();
+      if (await page.evaluate(() => window.editorEvents.at(-1).panel_order.join()) !== dragOrder) throw new Error('restore original grouping');
+      await editor.locator('[data-custom-sensor-field="decimals"]').first().selectOption('3');
+      if (await page.evaluate(() => window.editorEvents.at(-1).custom_sensors[0].decimals) !== 3) throw new Error('precision selector');
       await page.locator('#cards').screenshot({ path: `${output}/${name}-fixtures.png` });
       const matrix = await page.evaluate(async () => {
         const c = window.fixtureCards.paired;

@@ -17,7 +17,8 @@
 import '../radarwise-card.js';
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const frame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-const hour = (n) => new Date(Date.UTC(2026, 9, 31, n)).toISOString();
+const today = new Date();
+const hour = (n) => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), n)).toISOString();
 const daily = Array.from({ length: 5 }, (_, i) => ({ datetime: hour(12 + i * 24), temperature: 20 + i, templow: 12, condition: 'rainy', precipitation: 25.4, precipitation_probability: 50 }));
 const hourly = Array.from({ length: 5 }, (_, i) => ({ datetime: hour(12 + i), temperature: 68 + i, condition: 'partlycloudy', precipitation: 1, precipitation_probability: 20 }));
 const twice = Array.from({ length: 6 }, (_, i) => ({ datetime: hour(12 + i * 12), temperature: i % 2 ? 52 : 70, condition: i % 2 ? 'clear-night' : 'sunny', is_daytime: i % 2 === 0, precipitation: 0 }));
@@ -95,6 +96,84 @@ try {
   strip.scrollTop = strip.scrollHeight;
   await frame();
   assert(strip.scrollHeight <= strip.clientHeight || strip.scrollTop > 0, 'lower forecast row remains reachable');
+  // #43. Avoid a live map service while checking the real Shadow DOM, control
+  // handlers, selected frame, weather animation nodes and scroll positions.
+  const live = document.createElement('radarwise-card');
+  live._scheduleRadarInit = () => {};
+  live.setConfig({ entity: 'weather.home', wind_speed_entity: 'sensor.wind_speed', wind_direction_entity: 'sensor.wind_direction',
+    custom_sensors: [{ entity: 'sensor.ozone', decimals: 3 }], radar_provider: 'rainviewer', show_radar: true,
+    show_environment: false, timeline_autoscroll: false, layout: 'stacked', time_zone_mode: 'custom', time_zone: 'UTC' });
+  const box = document.createElement('div');
+  box.style.cssText = 'width:330px;height:160px;overflow:auto';
+  box.append(live);
+  document.body.append(box);
+  const wind = (speed) => ({ ...hass, states: { ...hass.states,
+    'sensor.wind_speed': { state: String(speed), attributes: { unit_of_measurement: 'mph' } },
+    'sensor.wind_direction': { state: String(speed * 10), attributes: { unit_of_measurement: '°' } },
+    'sensor.ozone': { state: String(speed / 1000), attributes: { unit_of_measurement: 'ppm' } }
+  } });
+  live.hass = wind(5);
+  await frame();
+  const find = (selector) => live.shadowRoot.querySelector(selector);
+  const holder = find('#rmap'), animation = find('.current-icon svg'), forecast = find('.daily-strip svg');
+  const play = find('[data-radar-action="play"]');
+  let removed = false;
+  live._radarMap = { remove: () => { removed = true; } };
+  live._radarLayers = [0, 1, 2].map((n) => ({ time: new Date(hour(n)), layer: { setOpacity() {} } }));
+  find('[data-radar-action="next"]').click();
+  assert(live._radarIndex === 1 && !live._radarPlaying, 'manually selected an older frame');
+  box.scrollTop = 120;
+  const top = box.scrollTop;
+  assert(top > 0 && holder && animation && forecast, 'scrolling dashboard and animated forecasts exist');
+  for (let speed = 6; speed <= 17; speed++) live.hass = wind(speed);
+  await frame();
+  assert(!removed && find('#rmap') === holder && play === find('[data-radar-action="play"]'), 'sensor changes preserve the map and controls');
+  assert(live._radarIndex === 1 && !live._radarPlaying && box.scrollTop === top, 'paused frame and scroll stay put');
+  assert(find('.current-icon svg') === animation && find('.daily-strip svg') === forecast, 'unchanged animation nodes persist');
+  assert(find('.details-grid').textContent.includes('17 mph') && find('.details-grid').textContent.includes('0.017 ppm'), 'sensor values update in place');
+  let loops = 0, warnings = 0;
+  live._loadWarningOverlay = async () => { warnings++; };
+  live._loadRadarLoop = async () => { loops++; };
+  await live._refreshRadarData('rainviewer');
+  assert(loops === 0 && warnings === 1 && live._radarIndex === 1, 'paused map keeps its frame while warnings refresh');
+  play.click();
+  assert(live._radarPlaying && loops === 1 && warnings === 2, 'resume loads deferred imagery once');
+  await live._refreshRadarData('rainviewer');
+  assert(loops === 2 && warnings === 3, 'stationary map continues to refresh imagery and warnings');
+  await live._loadForecasts('weather.home');
+  assert(!removed && live._radarIndex === 1 && live._radarPlaying, 'routine forecast refresh preserves active playback');
+  live._radarPlaying = false;
+  live._radarLayers = live._radarLayers.slice(0, 1);
+  await live._refreshRadarData('rainviewer');
+  assert(loops === 3 && warnings === 4, 'single-frame radar updates even when playback is off');
+  live.setConfig({ ...live._config, show_radar: false });
+  assert(removed && !find('#rmap'), 'hiding radar still tears down the map');
+  box.remove();
+  // #36. Reading order matches the visible order at different card widths.
+  const section_order = ['current', 'daily', 'clock', 'hourly', 'details', 'summary', 'radar'];
+  const ordered = await makeCard('ordered', { section_order, show_forecast_summary: true, forecast_layout: 'paired' }, 330);
+  for (const width of [330, 950]) {
+    ordered.parentElement.style.width = width + 'px';
+    await frame();
+    const items = [...ordered.shadowRoot.querySelectorAll('[data-section]')];
+    assert(items.map(item => item.dataset.section).join() === section_order.slice(0, -1).join(), 'visible sections follow custom order');
+    const bounds = items.map(item => item.getBoundingClientRect());
+    assert(bounds.every((r, i) => r.height > 0 && (!i || r.top >= bounds[i - 1].bottom - 1)), 'sections have space at width ' + width);
+    assert(ordered.shadowRoot.querySelectorAll('.daily-paired .fc-day-column').length === 3, 'paired forecasts retained');
+  }
+  ordered.parentElement.style.width = '360px';
+  // #42. Keep the provider response unchanged while advancing the display day.
+  const rollover = await makeCard('midnight', { daily_entity: 'weather.daily', time_zone: 'America/New_York' });
+  rollover._forecasts.daily = [
+    { datetime: '2026-11-01T02:00:00Z', temperature: 40 },
+    { datetime: '2026-11-01T12:00:00Z', temperature: 60 }
+  ];
+  rollover._refreshForecasts = () => {};
+  rollover._render(new Date('2026-11-01T03:59:59Z'));
+  assert(rollover.shadowRoot.querySelector('.fc-day').textContent === 'Sat', 'Saturday remains until Eastern midnight');
+  rollover._updateClock(new Date('2026-11-01T04:00:00Z'));
+  assert(rollover.shadowRoot.querySelector('.fc-day').textContent === 'Sun', 'Sunday is first at Eastern midnight');
+  rollover.parentElement.remove();
   window.fixtureCards = { split, paired, wide };
   window.fixtureResult = { ok: true, serviceCalls: calls.length };
   document.querySelector('#status').textContent = 'PASS: split forecasts, rain conversion, paired layout, font scaling and source changes';

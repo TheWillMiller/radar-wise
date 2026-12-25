@@ -133,4 +133,94 @@ paired._config.forecast_count = 3;
 assert(paired._pairedForecastDays(periods)[2].night === undefined, "trailing day retains its empty night slot");
 assert(!card()._pairedForecast(periods), "existing sequential layout is unchanged by default");
 assert(!paired._pairedForecast([{ datetime: "2026-10-31", temperature: 70 }]), "native daily forecast remains a single row");
-console.log("RadarWise issue regressions passed (#33, #34, #35, #36 partial, #39)");
+
+
+// #41. Decimal rounding is opt-in and must survive a trip through the editor.
+const precision = card({ custom_sensors: [
+  { entity: "sensor.ozone", decimals: 3 },
+  { entity: "sensor.temp", decimals: "0" },
+  { entity: "sensor.other", decimals: 7 }
+] });
+const ozone = { state: "0.017", attributes: { unit_of_measurement: "ppm" } };
+precision._hass = { states: { "sensor.ozone": ozone } };
+assert(precision._renderCustomSensors().includes("0.017 ppm"), "custom sensor can keep three decimals");
+assert(precision._customSensorValue(ozone) === "0 ppm", "automatic rounding remains unchanged");
+assert(precision._customSensorValue(ozone, "ppb", 4) === "0.0170 ppb", "unit override and trailing zero");
+assert(precision._customSensorValue({ state: "unavailable" }, "", 5) === "--", "unavailable is not zero");
+assert(precision._customSensorValue({ state: "open" }, "", 5) === "Open", "text states are unaffected");
+assert(precision._config.custom_sensors[1].decimals === 0, "zero decimal places are supported");
+assert(!("decimals" in precision._config.custom_sensors[2]), "out of range decimals select automatic");
+editor._setCustomSensorValue(0, "entity", "sensor.ozone");
+editor._setCustomSensorValue(0, "decimals", "3");
+editor._setCustomSensorValue(0, "unit", "ppm");
+assert(editor.lastEvent.detail.config.custom_sensors[0].decimals === 3, "editing a label retains decimals");
+editor._setCustomSensorValue(0, "decimals", "");
+assert(!("decimals" in editor.lastEvent.detail.config.custom_sensors[0]), "automatic omits the setting");
+
+// #42. At midnight the old forecast expires locally even when the weather service
+// continues returning yesterday for a few hours. Use a date with a DST transition.
+const east = card({ time_zone_mode: "custom", time_zone: "America/New_York" });
+const before = new Date("2026-11-01T03:59:59Z");
+const after = new Date("2026-11-01T04:00:00Z");
+const yesterday = { datetime: "2026-11-01T02:00:00Z", is_daytime: false };
+const today = { datetime: "2026-11-01T12:00:00Z", is_daytime: true };
+const tomorrow = { datetime: "2026-11-02", temperature: 60 };
+const data = [yesterday, today, tomorrow];
+assert(east._upcomingForecasts(data, east._forecastDateKey(before)).length === 3, "evening is retained before midnight");
+assert(east._upcomingForecasts(data, east._forecastDateKey(after))[0] === today, "first local day advances at midnight");
+assert(east._forecastDateKey(tomorrow.datetime) === "2026-11-02" && east._dayName(tomorrow.datetime) === "Mon", "date-only labels retain calendar day");
+assert(east._upcomingForecasts(data, "2026-11-03").length === 0 && data.length === 3, "stale forecasts are hidden without mutating provider data");
+east._forecastDay = east._forecastDateKey(before);
+let refreshes = 0;
+east._refreshForecasts = () => { refreshes++; };
+east._render = (now) => { east._forecastDay = east._forecastDateKey(now); };
+east._updateClock(before);
+east._updateClock(after);
+east._updateClock(new Date("2026-11-01T06:01:00Z"));
+assert(refreshes === 1, "one refresh at local midnight, including a repeated hour");
+
+// #36. Custom section order is opt-in. Invalid lists must retain the existing layout.
+const sections = ["current", "daily", "clock", "hourly", "details", "summary", "radar"];
+assert(card()._config.section_order === null, "grouped layout by default");
+assert(card({ section_order: sections.slice(1) })._config.section_order === null, "missing section falls back to groups");
+assert(card({ section_order: [...sections.slice(1), "clock"] })._config.section_order === null, "duplicate section falls back to groups");
+editor.setConfig({ entity: "weather.home", section_order: sections });
+editor._movePanel("daily", -1);
+assert(editor.lastEvent.detail.config.section_order[0] === "daily" && sections[0] === "current", "move changes new section order only");
+assert(editor.lastEvent.detail.config.panel_order.join() === "clock,weather,radar", "original panel order retained");
+// #43. connectedCallback and setConfig can both schedule initialization on first
+// load. A second Leaflet map on the same holder would destroy the first one.
+{
+  const radar = card({ radar_provider: "rainviewer" });
+  radar.isConnected = true;
+  radar.shadowRoot.getElementById = (id) => id === "rmap" ? { isConnected: true } : null;
+  let maps = 0, removed = 0, bindings = 0;
+  const leaflet = window.L;
+  const setTimeout = window.setTimeout, clearTimeout = window.clearTimeout;
+  window.setTimeout = () => 1;
+  window.clearTimeout = () => {};
+  window.L = {
+    map: () => {
+      maps++;
+      return { invalidateSize() {}, remove() { removed++; }, on() { bindings++; } };
+    },
+    circleMarker: () => ({ addTo() {} })
+  };
+  radar._loadLeaflet = async () => {};
+  radar._loadRadarLoop = async () => {};
+  radar._loadWarningOverlay = async () => {};
+  radar._addBasemapLayer = () => {};
+  try {
+    await Promise.all([radar._initRadar("rainviewer"), radar._initRadar("rainviewer")]);
+    assert(maps === 1 && bindings === 1 && !removed && radar._radarRefreshTimer, "concurrent radar startup creates one map and refresh timer");
+    radar._teardownRadar();
+    assert(!radar._radarRefreshTimer && removed === 1, "radar teardown clears timer and map");
+    await radar._initRadar("noaa");
+    assert(maps === 1, "obsolete provider callback is ignored");
+  } finally {
+    window.L = leaflet;
+    window.setTimeout = setTimeout;
+    window.clearTimeout = clearTimeout;
+  }
+}
+console.log("RadarWise issue regressions passed (#33, #34, #35, #36, #39, #41, #42, #43)");
