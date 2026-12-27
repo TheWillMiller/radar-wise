@@ -105,17 +105,44 @@ If you are testing from New Zealand, Europe, South America, Africa, Asia, or any
 
 ## Installation
 
-### Recommended: HACS
+<!-- ha-marketplace:exclude-start -->
 
-[![Open RadarWise in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=TheWillMiller&repository=radar-wise&category=plugin)
+### Recommended: Marketplace or HACS
 
-RadarWise is included in the default searchable HACS catalog.
+[Open RadarWise in Home Assistant](https://my.home-assistant.io/redirect/hacs_repository/?owner=TheWillMiller&repository=radar-wise&category=plugin)
 
-1. Open **HACS** in Home Assistant.
-2. Search for **RadarWise**.
-3. Open the RadarWise repository.
-4. Choose **Download**.
-5. Refresh Home Assistant.
+On Home Assistant 2026.11 or newer, go to **Settings → Marketplace**, search for **RadarWise**, and install it. On older Home Assistant systems with HACS installed, search for **RadarWise** there and download it.
+
+If the card does not appear in an older HACS installation, use the HACS **Custom repositories** menu to add `https://github.com/TheWillMiller/radar-wise` as a dashboard repository, then download it. The manual methods below also work without Marketplace or HACS.
+
+### Manual Install
+
+1. Download or copy `radarwise-card.js`.
+2. Place it in your Home Assistant `www` directory.
+3. Add it as a dashboard resource:
+
+```yaml
+url: /local/radarwise-card.js
+type: module
+```
+
+4. Refresh Home Assistant and hard-refresh your browser.
+5. Add the card to a dashboard.
+
+### Test From GitHub CDN
+
+For quick testing before installing locally, you can add this dashboard resource:
+
+```yaml
+url: https://cdn.jsdelivr.net/gh/TheWillMiller/radar-wise@v0.8.28/radarwise-card.js
+type: module
+```
+
+CDN testing is not the preferred long-term install method. Use Marketplace or HACS for normal use.
+
+<!-- ha-marketplace:exclude-end -->
+
+If you manage dashboard resources in YAML, add the resource shown in the Marketplace install dialog.
 
 A hard browser refresh is recommended after installing or updating:
 
@@ -132,34 +159,10 @@ Then add the card from your dashboard editor:
 6. Choose the region/radar setup.
 7. Save.
 
-### Manual Install
-
-1. Download or copy `radarwise-card.js`.
-2. Place it in your Home Assistant `www` directory.
-3. Add it as a dashboard resource:
-
-```yaml
-url: /local/radarwise-card.js
-type: module
-```
-
-4. Refresh Home Assistant and hard-refresh your browser.
-5. Add the card to a dashboard.
-
 ### Rename Compatibility
 
 RadarWise was renamed from its original project name in `v0.5.0`. If Home Assistant still has an older resource URL that points to `weatherwise-card.js`, `v0.5.1` and later include a compatibility loader at that filename so the card can still register. New installs should use `radarwise-card.js`.
 
-### Test From GitHub CDN
-
-For quick testing before installing locally, you can add this dashboard resource:
-
-```yaml
-url: https://cdn.jsdelivr.net/gh/TheWillMiller/radar-wise@v0.8.28/radarwise-card.js
-type: module
-```
-
-CDN testing is not the preferred long-term install method. HACS is recommended for normal use.
 
 ## Quick Start
 
