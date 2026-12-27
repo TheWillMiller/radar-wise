@@ -9583,7 +9583,7 @@ var require_leaflet_src = __commonJS({
 });
 
 // src/radarwise-card.js
-var CARD_VERSION = "0.8.25";
+var CARD_VERSION = "0.8.26";
 var FORECAST_REFRESH_MS = 15 * 60 * 1e3;
 var ENVIRONMENT_REFRESH_MS = 60 * 60 * 1e3;
 var CARD_TYPES = ["radarwise-card", "radar-wise-card", "weatherwise-card", "weather-wise-card"];
@@ -10522,7 +10522,7 @@ var RadarWiseCard = class extends HTMLElement {
     }
     this._ensureEnvironmentRefreshTimer();
     this._refreshEnvironmentIfStale();
-    this._lastRenderKey = "";
+    this._lastRenderKey = this._hass ? this._renderKey() : "";
     this._render();
   }
   set hass(hass) {
@@ -10546,6 +10546,13 @@ var RadarWiseCard = class extends HTMLElement {
     if (key !== this._lastRenderKey) {
       this._lastRenderKey = key;
       this._render();
+    } else if (this._config.wind_speed_entity || this._config.wind_direction_entity) {
+      const value = this.shadowRoot?.querySelector("[data-wind-value]");
+      if (value) {
+        const attrs = hass?.states?.[entityId]?.attributes || {};
+        const wind = this._formatWind(attrs, this._unitContext(attrs)) || "--";
+        if (value.textContent !== wind) value.textContent = wind;
+      }
     }
   }
   _ensureForecastRefreshTimer() {
@@ -10873,6 +10880,7 @@ var RadarWiseCard = class extends HTMLElement {
   _renderKey() {
     const stateObj = this._hass?.states?.[this._config.entity];
     const attrs = stateObj?.attributes || {};
+    const debugWind = this._config.debug?.enabled === true && this._config.debug?.panel === true;
     return JSON.stringify({
       entity: this._config.entity,
       humidityEntity: this._config.humidity_entity,
@@ -10918,10 +10926,10 @@ var RadarWiseCard = class extends HTMLElement {
       humidityState: this._config.humidity_entity ? this._hass?.states?.[this._config.humidity_entity]?.state : void 0,
       dewPoint: attrs.dew_point ?? attrs.dewpoint ?? attrs.dewPoint,
       dewPointState: this._config.dew_point_entity ? this._hass?.states?.[this._config.dew_point_entity]?.state : void 0,
-      windSpeedState: this._config.wind_speed_entity ? this._hass?.states?.[this._config.wind_speed_entity]?.state : void 0,
-      windSpeedUnit: this._config.wind_speed_entity ? this._hass?.states?.[this._config.wind_speed_entity]?.attributes?.unit_of_measurement : void 0,
-      windDirectionState: this._config.wind_direction_entity ? this._hass?.states?.[this._config.wind_direction_entity]?.state : void 0,
-      windDirectionUnit: this._config.wind_direction_entity ? this._hass?.states?.[this._config.wind_direction_entity]?.attributes?.unit_of_measurement : void 0,
+      windSpeedState: debugWind && this._config.wind_speed_entity ? this._hass?.states?.[this._config.wind_speed_entity]?.state : void 0,
+      windSpeedUnit: debugWind && this._config.wind_speed_entity ? this._hass?.states?.[this._config.wind_speed_entity]?.attributes?.unit_of_measurement : void 0,
+      windDirectionState: debugWind && this._config.wind_direction_entity ? this._hass?.states?.[this._config.wind_direction_entity]?.state : void 0,
+      windDirectionUnit: debugWind && this._config.wind_direction_entity ? this._hass?.states?.[this._config.wind_direction_entity]?.attributes?.unit_of_measurement : void 0,
       airQualityState: this._config.air_quality_entity ? this._hass?.states?.[this._config.air_quality_entity]?.state : void 0,
       uvIndexState: this._config.uv_index_entity ? this._hass?.states?.[this._config.uv_index_entity]?.state : void 0,
       pollenState: this._config.pollen_entity ? this._hass?.states?.[this._config.pollen_entity]?.state : void 0,
@@ -11716,7 +11724,7 @@ var RadarWiseCard = class extends HTMLElement {
       sunrise: `<svg viewBox="0 0 24 24" fill="none"><path d="M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M7 15a5 5 0 0 1 10 0" fill="#fbbf24"/><path d="M12 4v4M5 11l3 1M19 11l-3 1" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/></svg>`,
       sunset: `<svg viewBox="0 0 24 24" fill="none"><path d="M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M7 15a5 5 0 0 1 10 0" fill="#f59e0b"/><path d="M12 8V4M5 11l3 1M19 11l-3 1" stroke="#7c3aed" stroke-width="2" stroke-linecap="round"/></svg>`
     };
-    return `<div class="stat"><div class="stat-ico" aria-hidden="true">${icons[kind]}</div><div><div class="stat-lbl">${label}</div><div class="stat-val">${_wwEscape(value || "--")}</div></div></div>`;
+    return `<div class="stat"><div class="stat-ico" aria-hidden="true">${icons[kind]}</div><div><div class="stat-lbl">${label}</div><div class="stat-val"${kind === "wind" ? " data-wind-value" : ""}>${_wwEscape(value || "--")}</div></div></div>`;
   }
   _renderDetailsGrid(tiles = []) {
     const rendered = tiles.filter(Boolean).join("");
