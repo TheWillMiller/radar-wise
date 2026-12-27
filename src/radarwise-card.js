@@ -3,7 +3,7 @@
  * Home Assistant weather dashboard card with forecasts and optional radar.
  */
 
-const CARD_VERSION = "0.8.24";
+const CARD_VERSION = "0.8.25";
 const FORECAST_REFRESH_MS = 15 * 60 * 1000;
 const ENVIRONMENT_REFRESH_MS = 60 * 60 * 1000;
 const CARD_TYPES = ["radarwise-card", "radar-wise-card", "weatherwise-card", "weather-wise-card"];
@@ -1572,8 +1572,17 @@ class RadarWiseCard extends HTMLElement {
       }
     }));
     if (request !== this._forecastRequest || sourceKey !== this._forecastSourceKey()) return;
-    this._forecasts = { hourly: [], daily: [], twice_daily: [], ...Object.fromEntries(entries) };
-    this._lastRenderKey = "";
+    const next = { hourly: [], daily: [], twice_daily: [], ...Object.fromEntries(entries) };
+    // Forecast service responses are JSON; object key order is not meaningful.
+    // Compare the normalized data, not just the number of forecast periods.
+    const encode = (forecasts) => JSON.stringify(forecasts, (_key, value) =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+        : value
+    );
+    if (encode(next) === encode(this._forecasts)) return;
+    this._forecasts = next;
+    this._lastRenderKey = this._renderKey();
     this._render();
   }
 
