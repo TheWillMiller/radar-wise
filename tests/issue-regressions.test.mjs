@@ -256,4 +256,6 @@ assert(editor.lastEvent.detail.config.panel_order.join() === "clock,weather,rada
     window.clearTimeout = clearTimeout;
   }
 }
+// Check forecast completion through the same bundle and cached harness.
+await import("./forecast-completion.test.mjs");
 console.log("RadarWise issue regressions passed (#33, #34, #35, #36, #39, #41, #42, #43)");
