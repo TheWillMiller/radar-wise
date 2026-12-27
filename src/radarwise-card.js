@@ -3,7 +3,7 @@
  * Home Assistant weather dashboard card with forecasts and optional radar.
  */
 
-const CARD_VERSION = "0.8.27";
+const CARD_VERSION = "0.8.28";
 const FORECAST_REFRESH_MS = 15 * 60 * 1000;
 const ENVIRONMENT_REFRESH_MS = 60 * 60 * 1000;
 const CARD_TYPES = ["radarwise-card", "radar-wise-card", "weatherwise-card", "weather-wise-card"];
@@ -732,6 +732,15 @@ function _wwEscape(value) {
   }[char]));
 }
 
+function normalizeCustomSensorDecimals(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^[0-6]$/.test(trimmed)) return undefined;
+    value = Number(trimmed);
+  }
+  return Number.isInteger(value) && value >= 0 && value <= 6 ? value : undefined;
+}
+
 function isRadarWiseHumidityEntity(entityId, state) {
   if (!entityId) return false;
   const friendly = String(state?.attributes?.friendly_name || "").toLowerCase();
@@ -986,7 +995,21 @@ class RadarWiseCard extends HTMLElement {
     const normalized = this._normalizeConfig(config || {});
     const previous = this._config || {};
     const previousForecastKey = this._forecastSourceKey();
+    const oldSensors = previous.custom_sensors || [];
+    const newSensors = normalized.custom_sensors;
+    const decimalsOnly = this._hass && oldSensors.length === newSensors.length &&
+      oldSensors.some((sensor, i) => sensor.decimals !== newSensors[i].decimals) &&
+      oldSensors.every((sensor, i) => {
+        const next = newSensors[i];
+        return sensor.entity === next.entity && sensor.name === next.name &&
+          sensor.icon === next.icon && sensor.unit === next.unit;
+      }) && this._sameConfigOutsideCustomSensors(previous, normalized);
     this._config = normalized;
+    if (decimalsOnly) {
+      this._lastRenderKey = this._renderKey();
+      this._updateCustomSensorValues();
+      return;
+    }
     if (previousForecastKey !== this._forecastSourceKey()) {
       this._forecasts = { hourly: [], daily: [], twice_daily: [] };
       this._forecastEntity = this._forecastSourceKey();
@@ -1022,6 +1045,18 @@ class RadarWiseCard extends HTMLElement {
     // Config applies a full render now; a later wind-only update need not repeat it.
     this._lastRenderKey = this._hass ? this._renderKey() : "";
     this._render();
+  }
+
+  _sameConfigOutsideCustomSensors(previous, next) {
+    // The editor adds type and grid options to minimal YAML, even for one value edit.
+    const { type, grid_options } = RadarWiseCard.getStubConfig();
+    const editorDefaults = { type, grid_options };
+    return [...new Set([...Object.keys(previous), ...Object.keys(next)])].every((key) => {
+      if (key === "custom_sensors") return true;
+      const before = previous[key] === undefined ? editorDefaults[key] : previous[key];
+      const after = next[key] === undefined ? editorDefaults[key] : next[key];
+      return JSON.stringify(before) === JSON.stringify(after);
+    });
   }
 
   set hass(hass) {
@@ -1395,7 +1430,8 @@ class RadarWiseCard extends HTMLElement {
         entity,
         name: String(item.name || item.label || "").trim(),
         icon: String(item.icon || "").trim(),
-        unit: String(item.unit || item.unit_of_measurement || "").trim()
+        unit: String(item.unit || item.unit_of_measurement || "").trim(),
+        decimals: normalizeCustomSensorDecimals(item.decimals)
       };
     }).filter(Boolean);
   }
@@ -1427,6 +1463,7 @@ class RadarWiseCard extends HTMLElement {
           sensor.name,
           sensor.icon,
           sensor.unit,
+          sensor.decimals,
           state?.state,
           state?.attributes?.friendly_name,
           state?.attributes?.unit_of_measurement,
@@ -2439,26 +2476,50 @@ class RadarWiseCard extends HTMLElement {
     const state = this._hass?.states?.[entityId];
     const attrs = state?.attributes || {};
     const label = sensor.name || attrs.friendly_name || entityId;
-    const value = this._customSensorValue(state, sensor.unit);
+    const value = this._customSensorValue(state, sensor.unit, sensor.decimals);
     const icon = this._customSensorIcon(sensor.icon || attrs.icon);
     return `
       <div class="stat custom-sensor-stat" title="${_wwEscape(entityId)}">
         <div class="stat-ico custom-sensor-ico" aria-hidden="true">${icon}</div>
         <div>
           <div class="stat-lbl">${_wwEscape(label)}</div>
-          <div class="stat-val">${_wwEscape(value)}</div>
+          <div class="stat-val" data-custom-sensor-value>${_wwEscape(value)}</div>
         </div>
       </div>
     `;
   }
 
-  _customSensorValue(state, overrideUnit = "") {
+  _updateCustomSensorValues() {
+    if (this._config.show_custom_sensors === false) return;
+    const values = this.shadowRoot?.querySelectorAll("[data-custom-sensor-value]") || [];
+    values.forEach((value, index) => {
+      const sensor = this._config.custom_sensors[index];
+      if (sensor) value.textContent = this._customSensorValue(this._hass?.states?.[sensor.entity], sensor.unit, sensor.decimals);
+    });
+  }
+
+  _customSensorValue(state, overrideUnit = "", decimals) {
     if (!state || state.state === "unknown" || state.state === "unavailable") return "--";
     const raw = state.state;
     const unit = String(overrideUnit || state.attributes?.unit_of_measurement || state.attributes?.native_unit_of_measurement || "").trim();
-    const number = this._numberOr(raw, NaN);
+    const precision = normalizeCustomSensorDecimals(decimals);
+    const isNumericState = typeof raw === "number" || (typeof raw === "string" &&
+      /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim()));
+    const number = precision === undefined || isNumericState ? this._numberOr(raw, NaN) : NaN;
     if (Number.isFinite(number)) {
-      const rounded = Math.abs(number) < 10 ? Math.round(number * 10) / 10 : Math.round(number);
+      let rounded = Math.abs(number) < 10 ? Math.round(number * 10) / 10 : Math.round(number);
+      if (precision !== undefined) {
+        const options = {
+          useGrouping: false, minimumFractionDigits: precision, maximumFractionDigits: precision,
+          signDisplay: number < 0 ? "exceptZero" : "auto"
+        };
+        try {
+          rounded = new Intl.NumberFormat(this._localeCode(), options).format(number);
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          rounded = new Intl.NumberFormat("en", options).format(number);
+        }
+      }
       return `${rounded}${unit ? ` ${unit}` : ""}`.trim();
     }
     return `${this._titleCase(raw)}${unit ? ` ${unit}` : ""}`.trim();
@@ -4471,14 +4532,18 @@ class RadarWiseCardEditor extends HTMLElement {
     while (sensors.length <= index) sensors.push({});
     sensors[index][key] = value;
     const cleaned = sensors
-      .map((sensor) => ({
-        entity: String(sensor.entity || "").trim(),
-        name: String(sensor.name || "").trim(),
-        icon: String(sensor.icon || "").trim(),
-        unit: String(sensor.unit || "").trim()
-      }))
+      .map((sensor) => {
+        const decimals = normalizeCustomSensorDecimals(sensor.decimals);
+        return {
+          entity: String(sensor.entity || "").trim(),
+          name: String(sensor.name || sensor.label || "").trim(),
+          icon: String(sensor.icon || "").trim(),
+          unit: String(sensor.unit || sensor.unit_of_measurement || "").trim(),
+          ...(decimals === undefined ? {} : { decimals })
+        };
+      })
       .filter((sensor) => sensor.entity || sensor.name || sensor.icon || sensor.unit);
-    this._config = { ...this._config, custom_sensors: cleaned, show_custom_sensors: true };
+    this._config = { ...this._config, custom_sensors: cleaned, ...(key === "decimals" ? {} : { show_custom_sensors: true }) };
     this.dispatchEvent(new CustomEvent("config-changed", {
       detail: { config: this._config },
       bubbles: true,
@@ -4750,6 +4815,7 @@ class RadarWiseCardEditor extends HTMLElement {
                   <label>Label <input data-custom-sensor-index="${index}" data-custom-sensor-field="name" value="${_wwEscape(sensor?.name || "")}" placeholder="Auto name"></label>
                   <label>Icon <input data-custom-sensor-index="${index}" data-custom-sensor-field="icon" value="${_wwEscape(sensor?.icon || "")}" placeholder="mdi:pool-thermometer"></label>
                   <label>Unit override <input data-custom-sensor-index="${index}" data-custom-sensor-field="unit" value="${_wwEscape(sensor?.unit || "")}" placeholder="Auto unit"></label>
+                  <label>Decimal places <input type="number" min="0" max="6" step="1" data-custom-sensor-index="${index}" data-custom-sensor-field="decimals" value="${_wwEscape(normalizeCustomSensorDecimals(sensor?.decimals) ?? "")}" placeholder="Auto"></label>
                 </div>
               </div>
             `;
