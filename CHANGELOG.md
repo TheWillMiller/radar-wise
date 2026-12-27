@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.26
+
+### Fixed
+
+- Update configured wind speed and direction in place when nothing else about the card changes, so a paused radar stays on its selected frame.
+
 ## 0.8.25
 
 ### Fixed
