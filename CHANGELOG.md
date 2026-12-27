@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.28
+
+### Added
+
+- Optional decimal places for individual custom sensor detail blocks. Automatic formatting stays unchanged unless a tile sets its own precision.
+
 ## 0.8.27
 
 ### Fixed

@@ -11,7 +11,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/TheWillMiller/radar-wise?label=stars)](https://github.com/TheWillMiller/radar-wise/stargazers)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-yellow?logo=buymeacoffee)](https://buymeacoffee.com/thewillmiller)
 
-**Latest release:** `v0.8.27`
+**Latest release:** `v0.8.28`
 
 RadarWise is a Home Assistant dashboard (Lovelace) custom card for current weather, hourly and daily forecasts, precipitation details, sunrise and sunset, wind, humidity, dew point, UV index, optional AQI/pollen, and optional radar. It follows the TideWise/RiverWise visual language while staying a dashboard card, not a backend integration.
 
@@ -155,7 +155,7 @@ RadarWise was renamed from its original project name in `v0.5.0`. If Home Assist
 For quick testing before installing locally, you can add this dashboard resource:
 
 ```yaml
-url: https://cdn.jsdelivr.net/gh/TheWillMiller/radar-wise@v0.8.27/radarwise-card.js
+url: https://cdn.jsdelivr.net/gh/TheWillMiller/radar-wise@v0.8.28/radarwise-card.js
 type: module
 ```
 
@@ -293,7 +293,7 @@ custom_sensors:
     unit: in
 ```
 
-Each item supports `entity`, `name`, `icon`, and `unit`. If `name`, `icon`, or `unit` are omitted, RadarWise uses the entity's friendly name, icon, and unit where available.
+Each item supports `entity`, `name`, `icon`, `unit`, and optional `decimals` (0–6). Use 0 for whole numbers or leave it blank for automatic precision. For example, `decimals: 3` displays a reading of `0.017` to three decimal places. This affects display only. If `name`, `icon`, or `unit` are omitted, RadarWise uses the entity's friendly name, icon, and unit where available.
 
 ## Theme Support
 
@@ -410,7 +410,7 @@ Radar location and map controls:
 | `show_sunset` | No | `true` | Show or hide the sunset detail tile. |
 | `show_environment` | No | `true` | Show or hide the optional AQI/pollen cluster beside the clock/date. |
 | `show_custom_sensors` | No | `true` | Show or hide optional custom sensor blocks below the weather detail stat row. |
-| `custom_sensors` | No | `[]` | Optional sensor detail blocks. Each item supports `entity`, `name`, `icon`, and `unit`. The visual editor exposes three slots; YAML supports up to six. |
+| `custom_sensors` | No | `[]` | Optional sensor detail blocks. Each item supports `entity`, `name`, `icon`, `unit`, and optional `decimals` (0–6). Use 0 for whole numbers or leave it blank for automatic precision. For example, `decimals: 3` displays a reading of `0.017` to three decimal places. This affects display only. The visual editor exposes three slots; YAML supports up to six. |
 | `show_timeline` | No | `true` | Show or hide the left hourly/forecast list. |
 | `show_forecast` | No | `true` | Show or hide the daily/twice-daily forecast card strip. |
 | `timeline_autoscroll` | No | `false` | Slowly auto-scroll long forecast lists. Manual scrolling pauses it briefly. |
