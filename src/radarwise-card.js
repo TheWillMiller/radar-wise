@@ -1061,10 +1061,10 @@ class RadarWiseCard extends HTMLElement {
     this._forecastRefreshTimer = window.setInterval(() => this._refreshForecasts(), FORECAST_REFRESH_MS);
   }
 
-  _refreshForecasts() {
+  _refreshForecasts(calendarDay) {
     if (!this._hass || !this._config.entity) return;
     this._lastForecastLoad = Date.now();
-    this._loadForecasts(this._config.entity);
+    return this._loadForecasts(this._config.entity, calendarDay);
   }
 
   _environmentEnabled() {
@@ -1557,7 +1557,7 @@ class RadarWiseCard extends HTMLElement {
     });
   }
 
-  async _loadForecasts(entityId) {
+  async _loadForecasts(entityId, calendarDay) {
     if (!this._hass?.connection?.sendMessagePromise) return;
     const sourceKey = this._forecastSourceKey();
     const request = this._forecastRequest = (this._forecastRequest || 0) + 1;
@@ -1594,7 +1594,11 @@ class RadarWiseCard extends HTMLElement {
     if (encode(next) === encode(this._forecasts)) return;
     this._forecasts = next;
     this._lastRenderKey = this._renderKey();
-    this._render();
+    if (calendarDay && calendarDay === this._forecastDay) {
+      this._updateForecastForDay(calendarDay, true);
+    } else {
+      this._render();
+    }
   }
 
   _extractForecast(response, entityId) {
@@ -1760,6 +1764,10 @@ class RadarWiseCard extends HTMLElement {
   }
 
   _forecastDateKey(dateLike) {
+    if (typeof dateLike === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateLike)) {
+      const date = new Date(dateLike + "T00:00:00Z");
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === dateLike ? dateLike : "";
+    }
     const date = new Date(dateLike);
     if (Number.isNaN(date.getTime())) return "";
     const parts = new Intl.DateTimeFormat("en-US", this._timeZoneOptions({
@@ -1774,8 +1782,17 @@ class RadarWiseCard extends HTMLElement {
     return year && month && day ? `${year}-${month}-${day}` : "";
   }
 
+  _upcomingForecasts(periods, today) {
+    return (periods || []).filter((period) => {
+      const day = this._forecastDateKey(period?.datetime);
+      return !day || day >= today;
+    });
+  }
+
   _render() {
     if (!this.shadowRoot) return;
+    const now = new Date();
+    this._forecastDay = this._forecastDateKey(now);
     this._stopTimelineScroll();
     const text = this._texts();
     const stateObj = this._hass?.states?.[this._config.entity];
@@ -1789,8 +1806,8 @@ class RadarWiseCard extends HTMLElement {
     const windInfo = this._windInfo(attrs, units);
     const wind = windInfo.display;
     const hourly = this._forecasts.hourly || [];
-    const daily = this._forecasts.daily || [];
-    const twiceDaily = this._forecasts.twice_daily || [];
+    const daily = this._upcomingForecasts(this._forecasts.daily, this._forecastDay);
+    const twiceDaily = this._upcomingForecasts(this._forecasts.twice_daily, this._forecastDay);
     const forecastSources = [hourly, twiceDaily, daily];
     const humidityInfo = this._humidityInfo(attrs, forecastSources);
     const dewPointInfo = this._dewPointInfo(attrs, units, forecastSources);
@@ -1801,7 +1818,6 @@ class RadarWiseCard extends HTMLElement {
     const mainPeriods = this._mainForecastPeriods(hourly, daily, twiceDaily);
     const hiLo = this._formatHiLo(daily, hourly, units);
     const sun = sunStateObj?.attributes || {};
-    const now = new Date();
     const needsEntity = !this._config.entity;
     const unavailable = needsEntity || !stateObj || condition === "unavailable" || condition === "unknown";
     const provider = this._resolvedRadarProvider();
@@ -2041,14 +2057,74 @@ class RadarWiseCard extends HTMLElement {
     `;
   }
 
-  _updateClock() {
-    const now = new Date();
+  _updateClock(now = new Date()) {
+    if (this._forecastDay) {
+      const today = this._forecastDateKey(now);
+      if (today && today !== this._forecastDay) {
+        this._forecastDay = today;
+        this._updateForecastForDay(today);
+        this._refreshForecasts(today);
+      }
+    }
     const time = this.shadowRoot?.getElementById("clock-time");
     const ampm = this.shadowRoot?.getElementById("clock-ampm");
     const date = this.shadowRoot?.getElementById("clock-date");
     if (time) time.textContent = this._clockTime(now);
     if (ampm) ampm.textContent = this._clockAmPm(now);
     if (date) date.textContent = this._longDate(now);
+  }
+
+  _updateForecastForDay(today, forecastChanged = false) {
+    // A day boundary changes forecast text and slots, not the running radar.
+    const root = this.shadowRoot;
+    if (!root) return;
+    const stateObj = this._hass?.states?.[this._config.entity];
+    const attrs = stateObj?.attributes || {};
+    const units = this._unitContext(attrs);
+    const hourly = this._forecasts.hourly || [];
+    const daily = this._upcomingForecasts(this._forecasts.daily, today);
+    const twiceDaily = this._upcomingForecasts(this._forecasts.twice_daily, today);
+    const periodStrip = root.querySelector(".daily-strip");
+    if (periodStrip) {
+      const periods = this._mainForecastPeriods(hourly, daily, twiceDaily);
+      periodStrip.classList.toggle("daily-paired", this._pairedForecast(periods));
+      periodStrip.innerHTML = this._renderDaily(periods, units);
+    }
+    const highLow = root.querySelector(".temp-hilo");
+    if (highLow) highLow.textContent = this._formatHiLo(daily, hourly, units);
+    const sources = [hourly, twiceDaily, daily];
+    const humidityInfo = this._humidityInfo(attrs, sources);
+    const dewPointInfo = this._dewPointInfo(attrs, units, sources);
+    const humidity = root.querySelector('[data-forecast-stat="humidity"]');
+    const dewPoint = root.querySelector('[data-forecast-stat="dewpoint"]');
+    if (humidity) humidity.textContent = String(humidityInfo.display) + "%";
+    if (dewPoint) dewPoint.textContent = dewPointInfo.display;
+    const timeline = forecastChanged && root.querySelector(".hourly-left");
+    if (timeline) {
+      timeline.innerHTML = this._renderTimeline(hourly, units, "hourly");
+      if (this._config.timeline_autoscroll) this._scheduleTimelineScrollStart();
+    }
+    const summary = root.querySelector(".forecast-summary");
+    const summaryText = summary?.querySelector(".forecast-summary-text");
+    if (summaryText) {
+      const condition = this._displayCondition(stateObj?.state || "unavailable", this._hass?.states?.["sun.sun"]);
+      const message = this._forecastSummary({ hourly, daily, twiceDaily, units, condition });
+      summaryText.textContent = message;
+      summary.setAttribute("title", message);
+    }
+    const debug = root.querySelector(".debug-panel");
+    if (debug) {
+      const template = document.createElement("template");
+      template.innerHTML = this._renderDebug({
+        stateObj, attrs, hourly, daily, twiceDaily, provider: this._resolvedRadarProvider(),
+        units, humidityInfo, dewPointInfo, windInfo: this._windInfo(attrs, units)
+      });
+      const next = template.content.querySelector(".debug-panel");
+      if (next) {
+        debug.querySelectorAll(".debug-row").forEach((row) => row.remove());
+        debug.append(...next.querySelectorAll(".debug-row"));
+      }
+    }
   }
 
   _timelineTitle(mode) {
@@ -2327,7 +2403,7 @@ class RadarWiseCard extends HTMLElement {
       sunrise: `<svg viewBox="0 0 24 24" fill="none"><path d="M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M7 15a5 5 0 0 1 10 0" fill="#fbbf24"/><path d="M12 4v4M5 11l3 1M19 11l-3 1" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/></svg>`,
       sunset: `<svg viewBox="0 0 24 24" fill="none"><path d="M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M7 15a5 5 0 0 1 10 0" fill="#f59e0b"/><path d="M12 8V4M5 11l3 1M19 11l-3 1" stroke="#7c3aed" stroke-width="2" stroke-linecap="round"/></svg>`
     };
-    return `<div class="stat"><div class="stat-ico" aria-hidden="true">${icons[kind]}</div><div><div class="stat-lbl">${label}</div><div class="stat-val"${kind === "wind" ? " data-wind-value" : ""}>${_wwEscape(value || "--")}</div></div></div>`;
+    return `<div class="stat"><div class="stat-ico" aria-hidden="true">${icons[kind]}</div><div><div class="stat-lbl">${label}</div><div class="stat-val"${kind === "wind" ? " data-wind-value" : ""}${kind === "humidity" || kind === "dewpoint" ? ' data-forecast-stat="' + kind + '"' : ""}>${_wwEscape(value || "--")}</div></div></div>`;
   }
 
   _renderDetailsGrid(tiles = []) {
@@ -3908,9 +3984,11 @@ class RadarWiseCard extends HTMLElement {
   }
 
   _dayName(dateLike) {
+    const dateOnly = typeof dateLike === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateLike);
     const date = new Date(dateLike);
-    if (Number.isNaN(date.getTime())) return "--";
-    return new Intl.DateTimeFormat(this._localeCode(), this._timeZoneOptions({ weekday: "short" })).format(date);
+    if (Number.isNaN(date.getTime()) || (dateOnly && !this._forecastDateKey(dateLike))) return "--";
+    const options = dateOnly ? { weekday: "short", timeZone: "UTC" } : this._timeZoneOptions({ weekday: "short" });
+    return new Intl.DateTimeFormat(this._localeCode(), options).format(date);
   }
 
   _longDate(date) {
