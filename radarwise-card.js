@@ -11071,12 +11071,9 @@ var RadarWiseCard = class extends HTMLElement {
     }));
     if (request !== this._forecastRequest || sourceKey !== this._forecastSourceKey()) return;
     const next = { hourly: [], daily: [], twice_daily: [], ...Object.fromEntries(entries) };
-    // Forecast service responses are JSON; object key order is not meaningful.
-    // Compare the normalized data, not just the number of forecast periods.
-    const encode = (forecasts) => JSON.stringify(forecasts, (_key, value) =>
-      value && typeof value === "object" && !Array.isArray(value)
-        ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
-        : value
+    const encode = (forecasts) => JSON.stringify(
+      forecasts,
+      (_key, value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value
     );
     if (encode(next) === encode(this._forecasts)) return;
     this._forecasts = next;
