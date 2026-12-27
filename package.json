@@ -1,6 +1,6 @@
 {
   "name": "radarwise-card",
-  "version": "0.8.24",
+  "version": "0.8.25",
   "description": "Radar-forward weather dashboard custom card for Home Assistant with forecasts and alerts.",
   "type": "module",
   "files": [
@@ -15,7 +15,7 @@
     "build": "esbuild src/radarwise-card.js --bundle --format=esm --platform=browser --target=es2020 --outfile=radarwise-card.js --legal-comments=inline",
     "build:check": "npm run build && git diff --exit-code -- radarwise-card.js",
     "check": "node --check src/radarwise-card.js && node --check radarwise-card.js && node --check weatherwise-card.js",
-    "test": "node tests/issue-regressions.test.mjs",
+    "test": "node tests/issue-regressions.test.mjs && node tests/forecast-completion.test.mjs",
     "test:browser": "node tests/run-issue-browser.mjs"
   },
   "keywords": [

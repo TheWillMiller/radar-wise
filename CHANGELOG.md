@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.25
+
+### Fixed
+
+- Skip redundant redraws when a forecast refresh returns unchanged data. Updated forecasts still display normally, and late responses do not replace newer results.
+
 ## 0.8.24
 
 ### Fixed
