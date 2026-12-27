@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.27
+
+### Fixed
+
+- Advance daily and paired forecasts at midnight in the selected time zone, with date-only forecasts staying on their stated day. Refresh the forecast display without rebuilding a paused radar at the day change.
+
 ## 0.8.26
 
 ### Fixed
